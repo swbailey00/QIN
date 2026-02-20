@@ -1024,7 +1024,8 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
           • Story scenes (GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF) generated first.
           • INTRO generated with the 5 story titles as teasers.
           • OUTRO generated last with a full summary context.
-          • Stage 2: JSON formatter assembles all 7 pre-generated scenes.
+          • Stage 2: tiny plain-text call for broadcast_title + image_focus lines only.
+          • BroadcastScript assembled directly in Python — no JSON parsing needed.
 
         This approach eliminates context overflow — each call is ~3-4K tokens input
         with a full 4K token output budget, vs one 16K-token input that left no
