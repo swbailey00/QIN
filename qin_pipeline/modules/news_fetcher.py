@@ -44,8 +44,11 @@ FEEDS = {
     "reddit_news": "https://www.reddit.com/r/news/.rss",
     "google_us": "https://news.google.com/rss/topics/CAAqIggKIhxDQkFTRHdvSkwyMHZNRGxqTjNjd0VnSmxiaWdBUAE?hl=en-US&gl=US&ceid=US:en",
 
-    # US Politics (Recursive Stupidity) — Reddit link posts extract external URLs
+    # US Politics (Recursive Stupidity) — ideologically diverse: left + right + reddit
     "reddit_politics": "https://www.reddit.com/r/politics/.rss",
+    "jacobin":         "https://jacobin.com/feed/",
+    "commondreams":    "https://www.commondreams.org/rss.xml",
+    "breitbart":       "https://feeds.feedburner.com/breitbart",
     "google_politics": "https://news.google.com/rss/topics/CAAqIggKIhxDQkFTRHdvSkwyMHZNRGx1YlY4U0FtVnVHQUFQAQ?hl=en-US&gl=US&ceid=US:en",
 
     # War/Conflict (Kinetic Sport) — Al Jazeera + BBC conflict feeds
@@ -54,9 +57,10 @@ FEEDS = {
     "reddit_ukraine": "https://www.reddit.com/r/UkrainianConflict/.rss",
     "reddit_geopolitics": "https://www.reddit.com/r/geopolitics/.rss",
 
-    # Entertainment/Fluff — Mental Floss + BBC science (fully scrapeable)
-    "mentalfloss": "https://www.mentalfloss.com/articles.rss",
-    "bbc_science": "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+    # Entertainment/Fluff — Mental Floss + BBC science + ZeroHedge (financial doom comedy)
+    "mentalfloss":          "https://www.mentalfloss.com/articles.rss",
+    "bbc_science":          "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+    "zerohedge":            "http://feeds.feedburner.com/zerohedge/feed",
     "reddit_upliftingnews": "https://www.reddit.com/r/UpliftingNews/.rss",
     "reddit_entertainment": "https://www.reddit.com/r/entertainment/.rss",
     "google_entertainment": "https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNREpxYW5RU0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en",
@@ -71,12 +75,15 @@ FEEDS = {
 
 # Category to feed mapping — ordered by scrape quality:
 # BBC/NPR/AJ first (real article URLs, fully scrapeable), Reddit/Google last (login walls, redirect blobs)
+# US_POLITICS draws from left (jacobin, commondreams), right (breitbart), and reddit —
+# the Qyr cannot distinguish ideological factions; all are "Recursive Stupidity operators."
+# FLUFF includes ZeroHedge for financial doom spiral comedy — treated like a cat video.
 FEED_CATEGORIES = {
     "GLOBAL":      ["bbc_world", "aljazeera_world", "reddit_worldnews", "google_world"],
     "US_NEWS":     ["npr_news", "bbc_us", "reddit_news", "google_us"],
-    "US_POLITICS": ["reddit_politics", "google_politics"],
+    "US_POLITICS": ["jacobin", "breitbart", "commondreams", "reddit_politics", "google_politics"],
     "WAR_SPORTS":  ["aljazeera_conflict", "bbc_middle_east", "reddit_ukraine", "reddit_geopolitics"],
-    "FLUFF":       ["mentalfloss", "bbc_science", "reddit_upliftingnews", "reddit_entertainment"],
+    "FLUFF":       ["mentalfloss", "bbc_science", "zerohedge", "reddit_upliftingnews", "reddit_entertainment"],
 }
 
 # Keywords for fallback categorization
