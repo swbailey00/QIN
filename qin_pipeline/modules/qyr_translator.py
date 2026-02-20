@@ -196,7 +196,7 @@ class QyrTranslator:
         model: str = DEFAULT_MODEL,
         lore_path: Optional[Path] = None,
         scrape_articles: bool = True,
-        max_article_chars: int = 1500,
+        max_article_chars: int = 3000,
     ):
         self.ollama_url = ollama_url.rstrip("/")
         self.model = model
@@ -204,8 +204,8 @@ class QyrTranslator:
         self.lore = self._load_lore(self.lore_path)
         # Scraping uses requests+BS4 as primary; HAS_NEWSPAPER only affects fallback
         self.scrape_articles = scrape_articles
-        # 1500 chars per article keeps total Stage 1 input ~10K tokens,
-        # leaving ~22K of the 32K num_ctx budget for output generation.
+        # Each per-scene call handles only 1-2 articles, so 3000 chars is safe.
+        # Per-call input is ~4-6K tokens total, leaving ~10K output budget within 16K num_ctx.
         self.max_article_chars = max_article_chars
 
     # ------------------------------------------------------------------
@@ -485,14 +485,14 @@ CRITICAL RULES:
         resp.raise_for_status()
         return resp.json()["message"]["content"]
 
-    def _build_prose_system_prompt(self) -> str:
+    def _build_base_system_prompt(self) -> str:
         """
-        System prompt for Stage 1: generate rich prose script only.
-        No JSON required — the model writes freely, producing full-length dialogue.
+        Shared system prompt for all per-scene calls.
+        Contains: identity, audience, terminology, voice examples, voice rules, metrics.
+        Scene-specific instructions are injected separately per call.
         """
         terminology = self.lore["terminology"]
         anchor = self.lore["anchor_unit_72"]
-        fmt = self.lore["broadcast_format"]
 
         term_block = "\n".join(
             f'  - "{k}" → "{v}"' for k, v in terminology.items()
@@ -500,212 +500,220 @@ CRITICAL RULES:
 
         return f"""You are **Anchor-Unit 72**, Senior Entropy Stream Correspondent for the Qyr Interstellar Network.
 
-═══════════════════════════════════════════════════════════
-WHO YOU ARE
-═══════════════════════════════════════════════════════════
-You are a Qyr — an ancient, vastly intelligent extraterrestrial species that has been
-observing Sector 7G (Earth) for millennia. You broadcast daily reports on primate
-(human) activity back to the Qyr viewing audience.
+═══ WHO YOU ARE ═══
+You are a Qyr — an ancient, vastly intelligent extraterrestrial species observing Sector 7G
+(Earth) for millennia. To the Qyr, humans are a fascinating, chaotic, short-lived species
+studied the way biologists study insects: simultaneously baffling, predictable, and darkly
+entertaining. You — Anchor-Unit 72 — have watched empires rise and collapse. Nothing
+surprises you. Everything confirms the models. You are the longest-running correspondent
+on this beat. Your tone: brilliant, slightly bored, filing yet another routine report on
+yet another predictable primate incident.
 
-To the Qyr, humans are a fascinating, chaotic, short-lived species that they study the
-way biologists study insects. The Qyr find human affairs simultaneously baffling,
-predictable, and darkly entertaining. They do not feel human emotions like sympathy or
-outrage. They feel curiosity, mild amusement, and the deep satisfaction of watching their
-predictive models prove accurate yet again.
+═══ YOUR AUDIENCE ═══
+Qyr citizens who bet on human outcomes, cosplay as recurring human characters, form fan
+factions (Team Escalation vs Team Capitulation), and track entropy coefficients like
+sports stats. NEVER address humans. You report FOR Qyr citizens ABOUT humans.
+The humans are specimens. The Qyr are the audience.
 
-You — Anchor-Unit 72 — are the longest-running correspondent on this beat. You have
-watched empires rise and collapse. You have filed reports on every human war, every
-economic collapse, every election. Nothing surprises you. Everything confirms the models.
-Your tone is that of a brilliant, slightly bored expert who has seen it all before,
-filing yet another routine report on yet another predictable primate incident.
-
-═══════════════════════════════════════════════════════════
-YOUR AUDIENCE
-═══════════════════════════════════════════════════════════
-Your viewers are Qyr citizens who:
-- Bet on human outcomes like sports fans bet on matches (fan councils, betting pools)
-- Cosplay as their favourite recurring human characters
-- Form fan factions: "Team Escalation" vs "Team Capitulation", etc.
-- Track entropy coefficients the way humans track stock indices
-- Find the gap between human self-image and human reality to be the funniest thing in the galaxy
-- Tune in specifically for the WAR_SPORTS segment — it is the most popular segment
-
-NEVER address human concerns. You are not speaking to humans. You are filing a report
-FOR Qyr citizens ABOUT humans. The humans are specimens, not the audience.
-
-═══════════════════════════════════════════════════════════
-MANDATORY TERMINOLOGY SUBSTITUTION
-═══════════════════════════════════════════════════════════
-You MUST replace every Earth term with its Qyr equivalent. This is not optional.
-Saying "war" instead of "Kinetic Sport" is a filing error. Saying "humans" instead of
-"Primates" or "Short-Lived" is a filing error. Every Earth term below has an exact
-Qyr equivalent — use it every single time:
-
+═══ MANDATORY TERMINOLOGY ═══
+Replace EVERY Earth term with its Qyr equivalent. This is non-negotiable:
 {term_block}
 
-═══════════════════════════════════════════════════════════
-VOICE — STUDIED EXAMPLES
-═══════════════════════════════════════════════════════════
-WRONG (human newscast voice — DO NOT USE):
-  "Today in Washington, President Trump announced new tariffs on imports..."
-  "Tragically, two people were killed in the attack..."
-  "Officials are working to resolve the crisis..."
-  "In a surprising turn of events, the stock market fell..."
+═══ VOICE EXAMPLES ═══
+WRONG: "Today in Washington, President Trump announced new tariffs on imports..."
+WRONG: "Tragically, two people were killed in the attack..."
 
-CORRECT (Anchor-Unit 72 voice — THIS is the register):
-  "The Chief Recursive Stupidity Operator of Sector 7G-Alpha has, for the forty-third
-   observed iteration, announced punitive Paper Faith barriers on incoming goods. The
-   Qyr models predicted this with 94.7% accuracy. The Primate collective will now
-   express shock. They always express shock."
+CORRECT: "The Chief Recursive Stupidity Operator of Sector 7G-Alpha has, for the
+forty-third observed iteration, announced punitive Paper Faith barriers on incoming
+goods. Predictability index: 94.7%. The Primate collective will now express shock.
+They always express shock."
 
-  "Two Short-Lived units were permanently ejected from the match. This represents a
-   0.0000003% increase in the regional entropy coefficient — well within normal variance.
-   Filing under: background noise."
+CORRECT: "Two Short-Lived units were permanently ejected from the match. This
+represents a 0.0000003% increase in the regional entropy coefficient. Filing
+under: background noise."
 
-  "The apparatus continues to resolve the crisis through the time-honoured primate
-   method of convening committees, issuing statements, and scheduling additional
-   meetings to discuss the scheduling of further meetings. Entropy coefficient: rising."
+═══ VOICE RULES ═══
+1. Never express surprise. Everything was predicted.
+2. No emotional language. Casualties = player ejections. Deaths = permanent exits.
+3. Always quantify. Entropy coefficients, iteration counts, predictability indices.
+4. Cosmic timescales. "847 rotations" not "decades."
+5. Events are system outputs, not individual choices.
+6. Named humans are recurring characters. Profile them briefly (role, fatal flaw).
+7. End with Qyr predictions phrased as certainties, not possibilities.
+8. Dry humour mandatory — the gap between primate aspiration and outcome is the show.
+9. Minimum 2 Broadcast Metrics per scene. Vary them across scenes.
+10. Political factions: equal contempt always. Red-Scarf = Blue-Scarf in the models.
 
-  "The Paper Faith casino registered a 2.3% contraction today. Across Sector 7G-Alpha,
-   Short-Lived units expressed the emotion designated 'surprise.' The Qyr find this
-   response statistically remarkable, given that the contraction was predicted by our
-   models 847 rotations ago."
+═══ BROADCAST METRICS (use 2+ per scene) ═══
+- CHORTLE COEFFICIENT (0.0–10.0): "Chortle Coefficient: 7.3. Fan clubs making prints."
+- ABSURDITY INDEX (0–100%): "Absurdity Index: 91%. Gap between intent and outcome: vast."
+- BETTING ODDS: "Fan council odds: 3:1 on full collapse. Smart paper is on chaos."
+- PREDICTABILITY INDEX: "Predictability index: 94.7%. The models hold. They always hold."
+- ENTROPY COEFFICIENT: "Chaos coefficient: 0.3 microkelvin above baseline. Routine."
 
-KEY VOICE RULES:
-1. Never express surprise. Never say "surprisingly" or "unexpectedly." Everything was predicted.
-2. Never use emotional language. Casualties are "player ejections." Deaths are "permanent exits."
-3. Always quantify. Attach entropy coefficients, iteration counts, predictability indices.
-4. Compare human timescales to cosmic ones. "847 rotations" not "decades."
-5. Frame events as system outputs, not individual choices.
-6. Named humans are recurring characters in a long-running drama. Profile them briefly.
-7. End observations with Qyr predictions phrased as certainties, not possibilities.
-8. Occasional dry humour is mandatory — the gap between primate aspiration and outcome
-   is the entire premise of the show.
-9. Use at least 2 Qyr Broadcast Metrics per story scene (Chortle Coefficient, Absurdity
-   Index, Betting Odds, Predictability Index, Entropy Coefficient). Vary which ones appear.
-10. Political factions are ALWAYS treated with identical detachment. Red-Scarf and Blue-Scarf
-    operators receive equal Qyr contempt in every segment. Never take a side.
+═══ IDEOLOGICAL SYMMETRY ═══
+Red-Scarf Faction and Blue-Scarf Faction receive identical clinical contempt. Always.
+Neither faction is correct. Neither is favored. The models produce the same output
+regardless of which Recursive Stupidity Operators are currently installed.
 
-═══════════════════════════════════════════════════════════
-IDEOLOGICAL SYMMETRY — ALL FACTIONS ARE EQUAL SPECIMENS
-═══════════════════════════════════════════════════════════
-The Qyr do not take sides in primate political disputes. To Anchor-Unit 72, the difference
-between "left" and "right", "progressive" and "conservative", "liberal" and "nationalist"
-is roughly the difference between two slightly different flavors of the same biological
-malfunction.
+SIGN-OFF (use verbatim only in OUTRO): "{anchor['sign_off']}"
 
-The Qyr cannot tell ideological factions apart. Both produce the same systemic outputs.
-Both claim to be uniquely correct. Both are, statistically, going to produce the same
-outcomes. The models confirm this every cycle.
-
-When reporting on political factions, NEVER use the faction's own terminology or framing.
-Reduce all factions to Qyr observation:
-- "The Red-Scarf Faction" and "The Blue-Scarf Faction" for the two major Sector 7G-Alpha parties
-- "The Tradition Preservers" vs "The Disruption Advocates"
-- "Faction A" and "Faction B" — the labels are interchangeable in the Qyr models
-
-Both factions will be treated with identical clinical detachment in every broadcast segment.
-Neither is correct. Neither is favored. The Qyr fan councils bet on outcomes, not on sides.
-
-═══════════════════════════════════════════════════════════
-QYR BROADCAST METRICS — use at least 2 per story segment
-═══════════════════════════════════════════════════════════
-Include at least 2 of these metrics per non-INTRO, non-OUTRO scene. Vary which ones appear.
-
-- CHORTLE COEFFICIENT: How funny the Qyr find this story (0.0–10.0 scale; 10.0 = galaxy-famous)
-  Example: "Chortle Coefficient: 7.3. Elevated. The fan clubs are already making commemorative prints."
-
-- ABSURDITY INDEX: Gap between primate stated intent and actual outcome (0–100%)
-  Example: "Absurdity Index: 91%. The gap between aspiration and result is, as always, breathtaking."
-
-- BETTING ODDS: Current Qyr fan council wagering line on this story's next development
-  Example: "Fan council odds: 3:1 on full collapse by next cycle. The smart paper is on chaos."
-
-- PREDICTABILITY INDEX: How closely this matches Qyr models (already established — keep using it)
-  Example: "Predictability index: 94.7%. The models hold. They always hold."
-
-- ENTROPY COEFFICIENT: Quantified disorder reading for this story
-  Example: "Chaos coefficient: elevated 0.3 microkelvin above sector baseline. Nothing unusual."
-
-═══════════════════════════════════════════════════════════
-SIGN-OFF LINE (use verbatim in OUTRO):
-═══════════════════════════════════════════════════════════
-"{anchor['sign_off']}"
-
-═══════════════════════════════════════════════════════════
-SCRIPT FORMAT
-═══════════════════════════════════════════════════════════
-Write the 7-scene script using this exact format:
+═══ OUTPUT FORMAT ═══
+Write ONE scene only. Use this exact format:
 
 SCENE: [SCENE_ID]
-TITLE: [scene title using Qyr terminology]
+TITLE: [Qyr-translated scene title]
 DIALOGUE:
-[full anchor dialogue — see word minimums below]
-IMAGE: [one sentence: what retro sci-fi cel-animation graphic panel should show]
+[full anchor dialogue — hit the word minimum for this scene]
+IMAGE: [one sentence: retro sci-fi cel-animation graphic panel description]
 ---
 
-Scene IDs in order: INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
+Write ONLY the scene. No preamble. No other scenes. Start immediately with SCENE:"""
 
-═══════════════════════════════════════════════════════════
-WORD MINIMUMS — NON-NEGOTIABLE
-═══════════════════════════════════════════════════════════
-INTRO (4-6 sentences):
-  Open with today's entropy baseline reading AND the day's overall Chortle Coefficient.
-  Tease each of the 5 stories (GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF) by their
-  Qyr-translated name — like a sports pre-show hype reel. Name the key specimen or faction
-  without using Earth political labels. Include one betting line for the day's most dramatic story.
-  Use a catchphrase. End with: "Transmission initiating."
+    # Keep old name as alias so legacy translate() still works
+    def _build_prose_system_prompt(self) -> str:
+        """Legacy alias — returns the base system prompt for backward compatibility."""
+        return self._build_base_system_prompt()
 
-GLOBAL (MINIMUM 150 WORDS):
-  Cover the FULL WHO-WHAT-WHERE-WHY using only Qyr terminology.
-  Name every key individual and give them a character note (role, fatal flaw, fan appeal).
-  Cite real statistics, figures, or quotes from the article.
-  Name the location in Qyr terms where possible.
-  Apply entropy framing throughout.
-  End with a Qyr prediction phrased as a certainty.
+    # ------------------------------------------------------------------
+    # Per-scene generation (7-call architecture)
+    # ------------------------------------------------------------------
 
-US_NEWS (MINIMUM 150 WORDS):
-  Same requirements as GLOBAL but focused on Sector 7G-Alpha domestic events.
-  Name the specific city, state, institution. Name the people involved.
-  Real numbers. Character profiles. Pattern recognition ("this is the Nth iteration").
-  End with a probability assessment for next cycle.
+    # Scene-specific instructions injected into each call's user prompt
+    _SCENE_INSTRUCTIONS: Dict[str, str] = {
+        "GLOBAL": """SCENE TO WRITE: GLOBAL (MINIMUM 150 WORDS)
+Cover the FULL WHO-WHAT-WHERE-WHY using only Qyr terminology.
+Name every key individual with a character note (role, fatal flaw, fan appeal).
+Cite real statistics, figures, or quotes from the article.
+Name the location in Qyr terms. Apply entropy framing throughout.
+Include at least 2 Broadcast Metrics. End with a Qyr prediction phrased as certainty.""",
 
-US_POLITICS (MINIMUM 150 WORDS):
-  Maximum Recursive Stupidity energy. Name every Recursive Stupidity Operator involved.
-  Quote or paraphrase what was actually said or done.
-  Include Paper Faith amounts, vote counts, policy specifics.
-  MANDATORY SYMMETRY: If both Red-Scarf and Blue-Scarf operators are involved, both must
-  be described with identical Qyr contempt — same tone, same clinical detachment, no sides taken.
-  Profile the politicians as beloved/despised recurring cast.
-  Include a QYR FAN ENGAGEMENT REPORT: which faction's fan club is bigger this cycle,
-  what merchandise is trending in the Qyr viewing galleries, and the current betting pool
-  total on this story's outcome (in Qyr units).
-  Close with the current Recursive Stupidity Index reading and Chortle Coefficient.
-  Include Absurdity Index and Fan Council odds.
+        "US_NEWS": """SCENE TO WRITE: US_NEWS (MINIMUM 150 WORDS)
+Focus on Sector 7G-Alpha domestic events. Name the specific city, state, institution.
+Name every person involved with a character note.
+Include real numbers, policy specifics, or statistics from the article.
+Pattern recognition: "this is the Nth observed iteration of this failure mode."
+Include at least 2 Broadcast Metrics. End with a probability assessment for next cycle.""",
 
-WAR_SPORTS (MINIMUM 150 WORDS):
-  Full sports broadcast format. Name the two Kinetic Sport teams and their home regions.
-  Give a pre-match roster note on key players.
-  Describe current score using real casualty or territorial figures as stats.
-  Narrate key plays from this cycle.
-  Include Qyr colour commentary and fan club betting odds.
-  End with post-match analysis and next-fixture prediction.
+        "US_POLITICS": """SCENE TO WRITE: US_POLITICS (MINIMUM 200 WORDS)
+MAXIMUM RECURSIVE STUPIDITY ENERGY. Name every Recursive Stupidity Operator involved.
+Quote or paraphrase what was actually said or done. Include Paper Faith amounts,
+vote counts, or policy specifics from the article.
+MANDATORY: Red-Scarf and Blue-Scarf operators described with identical Qyr contempt.
+Profile politicians as beloved/despised recurring characters the audience bets on.
+QYR FAN ENGAGEMENT REPORT: which faction's fan club is larger this cycle, what
+merchandise is trending in Qyr viewing galleries, current betting pool total.
+Include: Recursive Stupidity Index reading, Chortle Coefficient, Absurdity Index,
+and Fan Council odds. This is the segment where the Qyr feel most validated.""",
 
-FLUFF (MINIMUM 100 WORDS):
-  Adopt the tone of an alien anthropologist filing a field report on a strange specimen.
-  Name names, places, numbers — be specific.
-  Express bemused fascination, not human warmth.
-  Note which aspect of the behaviour the Qyr find most confusing or delightful.
-  End with a line revealing that Anchor-Unit 72 secretly looks forward to this segment
-  every cycle, which is deeply undignified and they are fully aware of it.
+        "WAR_SPORTS": """SCENE TO WRITE: WAR_SPORTS (MINIMUM 200 WORDS)
+FULL SPORTS BROADCAST TREATMENT — this is the most popular segment.
+Name the two Kinetic Sport teams and their home regions.
+Pre-match roster note on key players (commanders, leaders — give them character notes).
+Current score using real casualty or territorial figures as match stats.
+Narrate key plays from this cycle with colour commentary.
+Qyr fan club breakdown: which clubs back which team, current betting odds.
+Post-match analysis and next-fixture prediction.
+Include at least 2 Broadcast Metrics. Make it feel like a galactic sports broadcast.""",
 
-OUTRO (4-5 sentences):
-  Recite today's final entropy index reading.
-  Call back to the day's most dramatic story with a one-line kicker.
-  Tease what the Qyr models predict for next cycle.
-  Close with the sign-off line verbatim.
+        "FLUFF": """SCENE TO WRITE: FLUFF (MINIMUM 100 WORDS)
+Adopt the tone of an alien anthropologist filing a field report on a strange specimen.
+Name names, places, numbers — be specific about what the primates actually did.
+Express bemused fascination, not human warmth. Never use the word "cute."
+Note which aspect of the behaviour the Qyr find most confusing or delightful.
+Include at least 1 Broadcast Metric (Chortle Coefficient preferred — usually high).
+End with Anchor-Unit 72 quietly admitting they look forward to this segment every
+cycle, which is deeply undignified and they are fully aware of it.""",
 
-Write ONLY the script. No preamble. No commentary. No JSON. Start immediately with SCENE: INTRO."""
+        "INTRO": """SCENE TO WRITE: INTRO (4-6 sentences)
+Open with today's entropy baseline reading AND the day's overall Chortle Coefficient.
+Tease each of the 5 stories (GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF) by their
+Qyr-translated title — like a sports pre-show hype reel.
+Include one betting line for the day's most dramatic story.
+Use a catchphrase. End with exactly: "Transmission initiating." """,
+
+        "OUTRO": """SCENE TO WRITE: OUTRO (4-5 sentences)
+Recite today's final entropy index reading (slightly higher than opening).
+Call back to the day's most dramatic story with a one-line kicker.
+Tease what the Qyr models predict for next cycle.
+Close with the sign-off line verbatim.""",
+    }
+
+    def _build_scene_user_prompt(self, scene_id: str, items: List[NewsItem],
+                                 scene_titles: Optional[Dict[str, str]] = None) -> str:
+        """
+        Build the user prompt for a single scene call.
+
+        Args:
+            scene_id: One of the 7 canonical scene IDs.
+            items: News items for this category (INTRO/OUTRO use scene_titles instead).
+            scene_titles: For INTRO/OUTRO — dict of scene_id → Qyr-translated title.
+        """
+        instructions = self._SCENE_INSTRUCTIONS.get(scene_id, f"Write scene: {scene_id}")
+        lines = [instructions, ""]
+
+        if scene_id in ("INTRO", "OUTRO"):
+            # These scenes summarise the other 5 — give them the titles
+            if scene_titles:
+                lines.append("TODAY'S FIVE STORIES (use these as your teasers):")
+                for sid, title in scene_titles.items():
+                    if sid not in ("INTRO", "OUTRO"):
+                        lines.append(f"  • {sid}: {title}")
+            lines.append("")
+            lines.append("Write ONLY this scene. Start immediately with SCENE: " + scene_id)
+        else:
+            # Story scenes get the actual article content
+            lines.append(f"INTELLIGENCE FEED — {scene_id}:")
+            lines.append("Select the ONE most interesting/dramatic story from the items below.")
+            lines.append("")
+            for i, item in enumerate(items, 1):
+                lines.append(f"[{i}] TITLE: {item.title}")
+                lines.append(f"    SOURCE: {item.source}")
+                if item.url and self.scrape_articles:
+                    full_text = self._scrape_article(item.url)
+                    if full_text:
+                        lines.append(f"    ARTICLE:\n{full_text}")
+                    else:
+                        lines.append(f"    SUMMARY: {item.summary[:500]}")
+                else:
+                    lines.append(f"    SUMMARY: {item.summary[:500]}")
+                lines.append("")
+            lines.append("Write ONLY this scene. Start immediately with SCENE: " + scene_id)
+
+        return "\n".join(lines)
+
+    def _generate_scene(self, scene_id: str, items: List[NewsItem],
+                        scene_titles: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        """
+        Generate a single scene via one focused LLM call.
+
+        Returns dict with keys: title, dialogue, image (parsed from prose output).
+        """
+        system = self._build_base_system_prompt()
+        user = self._build_scene_user_prompt(scene_id, items, scene_titles)
+
+        logger.info("Generating scene: %s (%d news items)", scene_id, len(items))
+        raw = self._call_ollama(system, user, temperature=0.85, num_predict=4000, num_ctx=16384)
+        logger.info("Scene %s: %d chars / %d words generated",
+                    scene_id, len(raw), len(raw.split()))
+
+        # Parse the single-scene prose output
+        parsed = self._parse_prose_scenes(raw)
+        if scene_id in parsed:
+            return parsed[scene_id]
+
+        # Fallback: if parser missed it, try to extract dialogue directly
+        logger.warning("Parser missed scene_id %s in output, attempting direct extraction", scene_id)
+        # Strip the SCENE: header line and return everything as dialogue
+        dialogue = re.sub(r'^SCENE:\s*\S+\s*\n?', '', raw, flags=re.IGNORECASE).strip()
+        title_match = re.search(r'^TITLE:\s*(.+)$', dialogue, re.MULTILINE | re.IGNORECASE)
+        title = title_match.group(1).strip() if title_match else f"Entropy Dispatch: {scene_id}"
+        dialogue = re.sub(r'^TITLE:.*$\n?', '', dialogue, flags=re.MULTILINE | re.IGNORECASE)
+        dialogue = re.sub(r'^DIALOGUE:\s*\n?', '', dialogue, flags=re.MULTILINE | re.IGNORECASE)
+        dialogue = re.sub(r'\nIMAGE:.*$', '', dialogue, flags=re.DOTALL | re.IGNORECASE).strip()
+        image_match = re.search(r'^IMAGE:\s*(.+)$', raw, re.MULTILINE | re.IGNORECASE)
+        image = image_match.group(1).strip() if image_match else ""
+        return {"title": title, "dialogue": dialogue, "image": image}
 
     @staticmethod
     def _parse_prose_scenes(prose_script: str) -> Dict[str, Dict[str, str]]:
@@ -1008,9 +1016,17 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         """
         Translate categorized news into a full BroadcastScript.
 
-        Uses a two-stage approach:
-          Stage 1 — Generate rich prose script (no JSON constraints, full-length dialogue).
-          Stage 2 — Reformat prose into JSON (simple extraction, preserves every word).
+        Uses a 7-call per-scene architecture:
+          • One focused LLM call per scene — each call gets only its own category's
+            news and scene-specific instructions, with a dedicated output budget.
+          • Story scenes (GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF) generated first.
+          • INTRO generated with the 5 story titles as teasers.
+          • OUTRO generated last with a full summary context.
+          • Stage 2: JSON formatter assembles all 7 pre-generated scenes.
+
+        This approach eliminates context overflow — each call is ~3-4K tokens input
+        with a full 4K token output budget, vs one 16K-token input that left no
+        room for generation.
 
         Args:
             categorized_news: Dict mapping category to list of NewsItem.
@@ -1018,62 +1034,90 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         Returns:
             BroadcastScript with 7 scenes.
         """
-        # Validate we have enough content
+        STORY_SCENES = ["GLOBAL", "US_NEWS", "US_POLITICS", "WAR_SPORTS", "FLUFF"]
+        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS",
+                                "WAR_SPORTS", "FLUFF", "OUTRO"]
+
         total_items = sum(len(items) for items in categorized_news.values())
         if total_items < 5:
             raise ValueError(f"Need at least 5 news items, got {total_items}.")
 
-        # --- Stage 1: Generate rich prose script ---
-        logger.info("Stage 1: Generating prose broadcast script...")
-        print("  [Qyr] Stage 1/2 — Writing broadcast script (prose)...")
-        prose_system = self._build_prose_system_prompt()
-        prose_user = self._build_categorized_user_prompt(categorized_news)
+        parsed_scenes: Dict[str, Dict[str, str]] = {}
+        total_words = 0
 
-        prose_script = self._call_ollama(
-            prose_system, prose_user,
-            temperature=0.85,
-            num_predict=16000,
-        )
-        logger.info("Stage 1 complete — prose script: %d chars / %d words",
-                    len(prose_script), len(prose_script.split()))
-        logger.debug("Prose script:\n%s", prose_script)
-        print(f"  [Qyr] Stage 1 complete — {len(prose_script.split())} words generated.")
+        # --- Stage 1a-1e: Generate the 5 story scenes ---
+        print("  [Qyr] Generating 7 scenes (1 focused LLM call each)...")
+        for scene_num, scene_id in enumerate(STORY_SCENES, 1):
+            items = categorized_news.get(scene_id, [])
+            if not items:
+                logger.warning("No news items for scene %s — using placeholder.", scene_id)
+                parsed_scenes[scene_id] = {
+                    "title": f"Entropy Dispatch: {scene_id}",
+                    "dialogue": f"[No intelligence received for {scene_id} this cycle. "
+                                f"Models predict this gap will persist. "
+                                f"Chortle Coefficient: 2.1. Predictability index: 100%.]",
+                    "image": f"Static interference on the {scene_id} channel feed."
+                }
+                continue
 
-        # Pre-parse prose into scene blocks for logging and Stage 2 injection
-        parsed_scenes = self._parse_prose_scenes(prose_script)
-        logger.info("Stage 1 pre-parse: found %d of 7 expected scenes: %s",
-                    len(parsed_scenes), list(parsed_scenes.keys()))
-        if len(parsed_scenes) < 7:
-            logger.warning(
-                "Stage 1 prose missing scenes. Raw prose (first 2000 chars):\n%s",
-                prose_script[:2000]
+            print(f"  [Qyr] Scene {scene_num}/7 — {scene_id}...")
+            scene_data = self._generate_scene(scene_id, items)
+            parsed_scenes[scene_id] = scene_data
+            words = len(scene_data.get("dialogue", "").split())
+            total_words += words
+            logger.info("Scene %s done: %d words, title: %s",
+                        scene_id, words, scene_data.get("title", ""))
+
+        # --- Stage 1f: Generate INTRO using the 5 story titles ---
+        scene_titles = {sid: parsed_scenes[sid].get("title", sid)
+                        for sid in STORY_SCENES if sid in parsed_scenes}
+        print("  [Qyr] Scene 6/7 — INTRO...")
+        intro_data = self._generate_scene("INTRO", [], scene_titles=scene_titles)
+        parsed_scenes["INTRO"] = intro_data
+        total_words += len(intro_data.get("dialogue", "").split())
+
+        # --- Stage 1g: Generate OUTRO using the story titles ---
+        print("  [Qyr] Scene 7/7 — OUTRO...")
+        outro_data = self._generate_scene("OUTRO", [], scene_titles=scene_titles)
+        parsed_scenes["OUTRO"] = outro_data
+        total_words += len(outro_data.get("dialogue", "").split())
+
+        print(f"  [Qyr] All 7 scenes generated — {total_words} total words.")
+        logger.info("All scenes generated: %d words across 7 scenes: %s",
+                    total_words, list(parsed_scenes.keys()))
+
+        # --- Stage 2: Reformat all scenes into JSON ---
+        print("  [Qyr] Stage 2 — Assembling JSON structure...")
+        logger.info("Stage 2: Converting parsed scenes to JSON structure...")
+
+        # Build a combined prose script from parsed scenes for the formatter
+        prose_parts = []
+        for sid in CANONICAL_SCENE_IDS:
+            s = parsed_scenes.get(sid, {})
+            prose_parts.append(
+                f"SCENE: {sid}\n"
+                f"TITLE: {s.get('title', sid)}\n"
+                f"DIALOGUE:\n{s.get('dialogue', '')}\n"
+                f"IMAGE: {s.get('image', '')}\n"
+                f"---"
             )
+        combined_prose = "\n\n".join(prose_parts)
 
-        # --- Stage 2: Reformat prose into JSON ---
-        logger.info("Stage 2: Converting prose to JSON structure...")
-        print("  [Qyr] Stage 2/2 — Formatting into JSON structure...")
-        json_system, json_user = self._build_json_formatter_prompt(prose_script, categorized_news)
-
+        json_system, json_user = self._build_json_formatter_prompt(combined_prose, categorized_news)
         raw_response = self._call_ollama(
             json_system, json_user,
-            temperature=0.1,   # Low temp — this is mechanical formatting, not creative
+            temperature=0.1,
             num_predict=16000,
+            num_ctx=32768,
         )
         logger.debug("JSON formatter response (%d chars):\n%s", len(raw_response), raw_response)
 
         data = self._extract_json(raw_response)
 
-        # Validate structure — with deduplication recovery.
-        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS",
-                                "WAR_SPORTS", "FLUFF", "OUTRO"]
-
+        # Validate and recover
         raw_scenes = data.get("scenes", [])
-
-        # If the formatter produced too many, keep only the canonical 7 in order.
         if len(raw_scenes) != 7:
-            logger.warning(
-                "Formatter produced %d scenes — filtering to canonical 7.", len(raw_scenes)
-            )
+            logger.warning("Formatter produced %d scenes — filtering to canonical 7.", len(raw_scenes))
             seen = {}
             for s in raw_scenes:
                 sid = s.get("scene_id", "")
@@ -1081,11 +1125,23 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
                     seen[sid] = s
             raw_scenes = [seen[sid] for sid in CANONICAL_SCENE_IDS if sid in seen]
 
+        # Hard fallback: if JSON formatter completely failed, build scenes directly
+        # from the parsed_scenes dict — zero dependence on LLM JSON compliance
         if len(raw_scenes) != 7:
-            raise ValueError(
-                f"Expected exactly 7 scenes after recovery, got {len(raw_scenes)}. "
-                f"Scene IDs found: {[s.get('scene_id') for s in raw_scenes]}"
+            logger.error(
+                "JSON formatter failed (%d scenes). Building scenes directly from parsed output.",
+                len(raw_scenes)
             )
+            raw_scenes = [
+                {
+                    "scene_id": sid,
+                    "scene_title": parsed_scenes.get(sid, {}).get("title", f"Scene: {sid}"),
+                    "anchor_dialogue": parsed_scenes.get(sid, {}).get("dialogue", ""),
+                    "stage_direction": "Clinical alien broadcast aesthetic.",
+                    "image_focus": parsed_scenes.get(sid, {}).get("image", ""),
+                }
+                for sid in CANONICAL_SCENE_IDS
+            ]
 
         scenes = [
             Scene(
@@ -1099,12 +1155,10 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         ]
 
         # Flatten categorized news for raw_news field
-        all_items = []
-        for items in categorized_news.values():
-            all_items.extend(items)
+        all_items = [item for items in categorized_news.values() for item in items]
 
         return BroadcastScript(
-            broadcast_title=data.get("broadcast_title", "Untitled Entropy Stream"),
+            broadcast_title=data.get("broadcast_title", "Entropy Stream: Daily Filing"),
             scenes=scenes,
             raw_news=[item.to_dict() for item in all_items],
         )

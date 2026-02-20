@@ -168,7 +168,7 @@ def write_metadata(
 def run_pipeline(
     model: str = "llama3.1",
     ollama_url: str = "http://localhost:11434",
-    max_items_per_category: int = 2,
+    max_items_per_category: int = 3,
     enable_chatterbox: bool = True,
     chatterbox_path: Path = DEFAULT_CHATTERBOX_PATH,
     enable_coqui: bool = False,
@@ -525,8 +525,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--items-per-category",
         type=int,
-        default=2,
-        help="Max news items to fetch per category (default: 2).",
+        default=3,
+        help="Max news items to fetch per category (default: 3).",
     )
 
     # ChatterboxReader options.
