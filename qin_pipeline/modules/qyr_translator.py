@@ -560,19 +560,31 @@ Red-Scarf Faction and Blue-Scarf Faction receive identical clinical contempt. Al
 Neither faction is correct. Neither is favored. The models produce the same output
 regardless of which Recursive Stupidity Operators are currently installed.
 
-SIGN-OFF (use verbatim only in OUTRO): "{anchor['sign_off']}"
+SIGN-OFF LINE: "{anchor['sign_off']}"
+USE THE SIGN-OFF ONLY in the OUTRO scene, as the very last sentence of dialogue.
+NEVER use the sign-off in any other scene (GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, INTRO).
+
+NAMING RULE: Once you have chosen a Qyr sector name for a real-world location
+(e.g. "Iran" → "Sector 7G-Theta"), use ONLY the Qyr name. Do NOT write the
+real-world name in parentheses. The Qyr audience does not know or care what
+"Iran" or "Israel" are — only Qyr designations exist in this broadcast.
 
 ═══ OUTPUT FORMAT ═══
-Write ONE scene only. Use this exact format:
+Write ONE scene only. Use this EXACT format — no deviations:
 
 SCENE: [SCENE_ID]
 TITLE: [Qyr-translated scene title]
 DIALOGUE:
-[full anchor dialogue — hit the word minimum for this scene]
+[full anchor dialogue — hit the word minimum for this scene — NO IMAGE LINE IN HERE]
 IMAGE: [one sentence: retro sci-fi cel-animation graphic panel description]
 ---
 
-Write ONLY the scene. No preamble. No other scenes. Start immediately with SCENE:"""
+CRITICAL FORMAT RULES:
+- The IMAGE: line comes AFTER all dialogue, on its own line, before ---
+- Do NOT write "Image:" anywhere inside the DIALOGUE block
+- Do NOT include the sign-off line in any scene except OUTRO
+- Do NOT write "Announcer:" or "Colour Commentator:" as speaker labels — write all text as Anchor-Unit 72's continuous narration
+- Start immediately with SCENE: — no preamble"""
 
     # Keep old name as alias so legacy translate() still works
     def _build_prose_system_prompt(self) -> str:
@@ -698,6 +710,8 @@ Close with the sign-off line verbatim.""",
                     lines.append(f"    SUMMARY: {item.summary[:500]}")
                 lines.append("")
 
+            min_words = {"GLOBAL": 150, "US_NEWS": 150,
+                         "US_POLITICS": 200, "WAR_SPORTS": 200, "FLUFF": 100}.get(scene_id, 150)
             lines.append("━━━ MANDATORY INSTRUCTIONS ━━━")
             lines.append(f"1. Pick EXACTLY ONE story from the {len(items)} item(s) above.")
             lines.append("2. Your first output line after SCENE: must be:")
@@ -708,6 +722,10 @@ Close with the sign-off line verbatim.""",
             lines.append("   in the article. If the article says Person A was arrested,")
             lines.append("   report Person A — never substitute a different person.")
             lines.append("4. Translate all facts into Qyr terminology AFTER verifying them.")
+            lines.append(f"5. The DIALOGUE block MUST be at least {min_words} words.")
+            lines.append("   DO NOT stop early. Keep writing until you have covered the full")
+            lines.append("   WHO, WHAT, WHERE, WHY, and Qyr prediction. Word count matters.")
+            lines.append("   SHORT SCENES ARE A CRITICAL FAILURE.")
             lines.append("")
             lines.append("Write ONLY this scene. Start immediately with SCENE: " + scene_id)
 
@@ -787,19 +805,51 @@ Close with the sign-off line verbatim.""",
             title_match = re.search(r'^TITLE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
             title = title_match.group(1).strip() if title_match else f"Scene: {scene_id}"
 
-            # Extract DIALOGUE block (everything between DIALOGUE: and IMAGE: or ---)
-            dialogue_match = re.search(
-                r'DIALOGUE:\s*\n(.*?)(?=\nIMAGE:|\n---|\Z)',
-                body, re.DOTALL | re.IGNORECASE
-            )
-            dialogue = dialogue_match.group(1).strip() if dialogue_match else body.strip()
-            # Strip SELECTED: commitment lines wherever they appear in the dialogue
-            dialogue = re.sub(r'^SELECTED:\s*\[?\d+\]?[^\n]*\n?', '', dialogue,
-                              flags=re.MULTILINE | re.IGNORECASE).strip()
+            # Extract DIALOGUE block: from DIALOGUE: to the LAST IMAGE: or --- marker.
+            # We use the last occurrence so that any mid-dialogue "Image:" lines the model
+            # sneaks in don't prematurely terminate the extraction.
+            dialogue_start = re.search(r'DIALOGUE:\s*\n', body, re.IGNORECASE)
+            if dialogue_start:
+                raw_after_dialogue = body[dialogue_start.end():]
+                # Find the final IMAGE: or --- that terminates the scene
+                # Try last IMAGE: first, then last ---
+                last_image = None
+                for m in re.finditer(r'\nIMAGE:\s*', raw_after_dialogue, re.IGNORECASE):
+                    last_image = m
+                last_sep = None
+                for m in re.finditer(r'\n---', raw_after_dialogue):
+                    last_sep = m
+                # Use whichever terminator comes first at the end of the block
+                terminators = [m for m in [last_image, last_sep] if m is not None]
+                if terminators:
+                    end = min(t.start() for t in terminators)
+                    dialogue = raw_after_dialogue[:end].strip()
+                else:
+                    dialogue = raw_after_dialogue.strip()
+            else:
+                dialogue = body.strip()
 
-            # Extract IMAGE (exclude bare --- separator lines)
-            image_match = re.search(r'^IMAGE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
-            image = image_match.group(1).strip() if image_match else ""
+            # Clean up artefacts that should never appear in spoken dialogue:
+            # 1. SELECTED: commitment lines (anywhere in the block)
+            dialogue = re.sub(r'^SELECTED:\s*\[?\d+\]?[^\n]*\n?', '', dialogue,
+                              flags=re.MULTILINE | re.IGNORECASE)
+            # 2. Any stray Image: / IMAGE: lines the model wrote inside the dialogue block
+            dialogue = re.sub(r'^Image(?:_focus)?:\s*[^\n]*\n?', '', dialogue,
+                              flags=re.MULTILINE | re.IGNORECASE)
+            # 3. Sign-off line if model put it in the wrong scene
+            dialogue = re.sub(
+                r'\n?This has been your Entropy Stream\.?[^\n]*', '',
+                dialogue, flags=re.IGNORECASE
+            )
+            # 4. "Announcer:" / "Colour Commentator:" speaker labels — keep content, strip label
+            dialogue = re.sub(r'^(?:Announcer|Colour Commentator):\s*', '', dialogue,
+                              flags=re.MULTILINE | re.IGNORECASE)
+            dialogue = dialogue.strip()
+
+            # Extract IMAGE — use the LAST IMAGE: line in the block so that any stray
+            # "Image:" the model writes inside the dialogue doesn't shadow the real one.
+            image_matches = re.findall(r'^IMAGE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
+            image = image_matches[-1].strip() if image_matches else ""
             if image in ("---", "-", ""):
                 image = ""
 

@@ -83,7 +83,7 @@ FEEDS = {
 FEED_CATEGORIES = {
     "GLOBAL":      ["bbc_europe", "bbc_asia", "bbc_world", "aljazeera_world", "reddit_worldnews", "google_world"],
     "US_NEWS":     ["npr_news", "bbc_us", "reddit_news", "google_us"],
-    "US_POLITICS": ["jacobin", "breitbart", "commondreams", "reddit_politics", "google_politics"],
+    "US_POLITICS": ["breitbart", "google_politics", "reddit_politics", "commondreams", "jacobin"],
     "WAR_SPORTS":  ["aljazeera_conflict", "bbc_middle_east", "reddit_ukraine", "reddit_geopolitics"],
     "FLUFF":       ["mentalfloss", "bbc_science", "zerohedge", "reddit_upliftingnews", "reddit_entertainment"],
 }
@@ -99,6 +99,16 @@ _US_DOMESTIC_PATTERNS = [
 _US_DOMESTIC_RE = re.compile(
     '|'.join(_US_DOMESTIC_PATTERNS), re.IGNORECASE
 )
+
+# Patterns that indicate an article is an opinion/essay/interview rather than hard news.
+# Used to deprioritize these from US_POLITICS so the model gets actual political events.
+_OPINION_PATTERNS = [
+    r'\binterview\b', r'\bq\s*&\s*a\b', r'\bopinion\b', r'\bessay\b',
+    r'\breview\b', r'\bwhy we\b', r'\bhow to\b', r'\banalysis\b',
+    r'\bexplainer\b', r'\bcommentary\b', r'\bpodcast\b', r'\bread this\b',
+    r'\bthe case for\b', r'\bthe case against\b',
+]
+_OPINION_RE = re.compile('|'.join(_OPINION_PATTERNS), re.IGNORECASE)
 
 # Keywords for fallback categorization
 CATEGORY_KEYWORDS = {
@@ -281,6 +291,21 @@ class NewsFetcher:
                     "GLOBAL feed: %d international, %d US-centric (deprioritized): %s",
                     len(international), len(us_centric),
                     [i.title[:50] for i in us_centric]
+                )
+
+        # For US_POLITICS: deprioritize opinion pieces, essays, interviews, and reviews.
+        # Hard news events (votes, bills, scandals, policy) should appear before commentary.
+        if category == "US_POLITICS":
+            hard_news = [i for i in unique
+                         if not _OPINION_RE.search(i.title + " " + i.summary[:200])]
+            opinion = [i for i in unique
+                       if _OPINION_RE.search(i.title + " " + i.summary[:200])]
+            unique = hard_news + opinion
+            if opinion:
+                logger.info(
+                    "US_POLITICS feed: %d hard news, %d opinion/essay (deprioritized): %s",
+                    len(hard_news), len(opinion),
+                    [i.title[:50] for i in opinion]
                 )
 
         result = unique[:self.max_items_per_category]
