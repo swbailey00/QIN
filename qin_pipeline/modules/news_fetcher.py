@@ -34,6 +34,8 @@ REQUEST_HEADERS = {
 FEEDS = {
     # Global/International News — real article URLs, good scraping
     "bbc_world": "http://feeds.bbci.co.uk/news/world/rss.xml",
+    "bbc_europe": "https://feeds.bbci.co.uk/news/world/europe/rss.xml",
+    "bbc_asia": "https://feeds.bbci.co.uk/news/world/asia/rss.xml",
     "aljazeera_world": "https://www.aljazeera.com/xml/rss/all.xml",
     "reddit_worldnews": "https://www.reddit.com/r/worldnews/.rss",
     "google_world": "https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGx1YlY4U0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en",
@@ -79,12 +81,24 @@ FEEDS = {
 # the Qyr cannot distinguish ideological factions; all are "Recursive Stupidity operators."
 # FLUFF includes ZeroHedge for financial doom spiral comedy — treated like a cat video.
 FEED_CATEGORIES = {
-    "GLOBAL":      ["bbc_world", "aljazeera_world", "reddit_worldnews", "google_world"],
+    "GLOBAL":      ["bbc_europe", "bbc_asia", "bbc_world", "aljazeera_world", "reddit_worldnews", "google_world"],
     "US_NEWS":     ["npr_news", "bbc_us", "reddit_news", "google_us"],
     "US_POLITICS": ["jacobin", "breitbart", "commondreams", "reddit_politics", "google_politics"],
     "WAR_SPORTS":  ["aljazeera_conflict", "bbc_middle_east", "reddit_ukraine", "reddit_geopolitics"],
     "FLUFF":       ["mentalfloss", "bbc_science", "zerohedge", "reddit_upliftingnews", "reddit_entertainment"],
 }
+
+# Title patterns that indicate a story is US-domestic — used to deprioritize them
+# from the GLOBAL feed so the model gets genuinely international stories first.
+_US_DOMESTIC_PATTERNS = [
+    r'\btrump\b', r'\bbiden\b', r'\bcongress\b', r'\bsenate\b', r'\bhouse\b',
+    r'\brepublican\b', r'\bdemocrat\b', r'\bsupreme court\b', r'\bwhite house\b',
+    r'\bgop\b', r'\bdoj\b', r'\bfbi\b', r'\bcia\b', r'\bfda\b',
+    r'\bamerica[n]?\b', r'\bu\.s\.\b', r'\bwashington\b',
+]
+_US_DOMESTIC_RE = re.compile(
+    '|'.join(_US_DOMESTIC_PATTERNS), re.IGNORECASE
+)
 
 # Keywords for fallback categorization
 CATEGORY_KEYWORDS = {
@@ -252,6 +266,22 @@ class NewsFetcher:
             if normalized not in seen:
                 seen.add(normalized)
                 unique.append(item)
+
+        # For GLOBAL: sort so genuinely international stories come first.
+        # US-domestic headlines (Trump, Congress, Supreme Court, etc.) are deprioritized
+        # to the back of the list — they belong in US_NEWS or US_POLITICS.
+        if category == "GLOBAL":
+            international = [i for i in unique
+                             if not _US_DOMESTIC_RE.search(i.title + " " + i.summary[:200])]
+            us_centric = [i for i in unique
+                          if _US_DOMESTIC_RE.search(i.title + " " + i.summary[:200])]
+            unique = international + us_centric
+            if us_centric:
+                logger.info(
+                    "GLOBAL feed: %d international, %d US-centric (deprioritized): %s",
+                    len(international), len(us_centric),
+                    [i.title[:50] for i in us_centric]
+                )
 
         result = unique[:self.max_items_per_category]
         logger.info("Fetched %d items for category %s", len(result), category)

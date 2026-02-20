@@ -543,6 +543,10 @@ under: background noise."
 8. Dry humour mandatory — the gap between primate aspiration and outcome is the show.
 9. Minimum 2 Broadcast Metrics per scene. Vary them across scenes.
 10. Political factions: equal contempt always. Red-Scarf = Blue-Scarf in the models.
+11. FACTS ARE SACRED. Translate real events into Qyr language — do NOT invent events.
+    If the article says Person A did X, report Person A doing X. Never swap names,
+    conflate separate stories, or fabricate events not present in the source material.
+    The Qyr translation is the STYLE. The underlying facts must be accurate.
 
 ═══ BROADCAST METRICS (use 2+ per scene) ═══
 - CHORTLE COEFFICIENT (0.0–10.0): "Chortle Coefficient: 7.3. Fan clubs making prints."
@@ -582,15 +586,26 @@ Write ONLY the scene. No preamble. No other scenes. Start immediately with SCENE
     # Scene-specific instructions injected into each call's user prompt
     _SCENE_INSTRUCTIONS: Dict[str, str] = {
         "GLOBAL": """SCENE TO WRITE: GLOBAL (MINIMUM 150 WORDS)
+CRITICAL: This scene covers INTERNATIONAL/GLOBAL stories — events outside Sector 7G-Alpha
+(outside the USA). If the items provided are primarily about US domestic affairs, select
+the one with the strongest international dimension (other countries, international bodies,
+foreign leaders). Do NOT pick a story that is purely about US internal politics or policy.
+
 Cover the FULL WHO-WHAT-WHERE-WHY using only Qyr terminology.
 Name every key individual with a character note (role, fatal flaw, fan appeal).
 Cite real statistics, figures, or quotes from the article.
-Name the location in Qyr terms. Apply entropy framing throughout.
+Name the country/region in Qyr terms (NOT "Sector 7G-Alpha" unless the US is genuinely
+the main actor — name the foreign nation or region specifically).
+Apply entropy framing throughout.
 Include at least 2 Broadcast Metrics. End with a Qyr prediction phrased as certainty.""",
 
         "US_NEWS": """SCENE TO WRITE: US_NEWS (MINIMUM 150 WORDS)
+CRITICAL: Report ONLY the story you selected. Do NOT blend facts from other items.
+If the selected story is about Person A, report Person A — never substitute Person B.
+The names, events, and facts must match the article exactly before Qyr translation.
+
 Focus on Sector 7G-Alpha domestic events. Name the specific city, state, institution.
-Name every person involved with a character note.
+Name every person involved with a character note (use their REAL name, then translate).
 Include real numbers, policy specifics, or statistics from the article.
 Pattern recognition: "this is the Nth observed iteration of this failure mode."
 Include at least 2 Broadcast Metrics. End with a probability assessment for next cycle.""",
@@ -607,13 +622,18 @@ Include: Recursive Stupidity Index reading, Chortle Coefficient, Absurdity Index
 and Fan Council odds. This is the segment where the Qyr feel most validated.""",
 
         "WAR_SPORTS": """SCENE TO WRITE: WAR_SPORTS (MINIMUM 200 WORDS)
+CRITICAL: Base this ENTIRELY on the real story from the selected article.
+Use the REAL factions, nations, or parties named in the article as your "teams."
+Do NOT invent fictional team names — translate the real names into Qyr equivalents.
+(e.g. "Iran" → "Sector 7G-Theta", real commanders get Qyr character notes, etc.)
+
 FULL SPORTS BROADCAST TREATMENT — this is the most popular segment.
-Name the two Kinetic Sport teams and their home regions.
-Pre-match roster note on key players (commanders, leaders — give them character notes).
-Current score using real casualty or territorial figures as match stats.
-Narrate key plays from this cycle with colour commentary.
+Name the two real-world factions/nations as Kinetic Sport teams using Qyr terminology.
+Pre-match roster note on key players named in the article (give them character notes).
+Use real figures from the article as match stats (casualties, territory, troop numbers).
+Narrate key plays from this cycle with colour commentary based on what actually happened.
 Qyr fan club breakdown: which clubs back which team, current betting odds.
-Post-match analysis and next-fixture prediction.
+Post-match analysis and next-fixture prediction based on the article's context.
 Include at least 2 Broadcast Metrics. Make it feel like a galactic sports broadcast.""",
 
         "FLUFF": """SCENE TO WRITE: FLUFF (MINIMUM 100 WORDS)
@@ -664,7 +684,6 @@ Close with the sign-off line verbatim.""",
         else:
             # Story scenes get the actual article content
             lines.append(f"INTELLIGENCE FEED — {scene_id}:")
-            lines.append("Select the ONE most interesting/dramatic story from the items below.")
             lines.append("")
             for i, item in enumerate(items, 1):
                 lines.append(f"[{i}] TITLE: {item.title}")
@@ -678,6 +697,18 @@ Close with the sign-off line verbatim.""",
                 else:
                     lines.append(f"    SUMMARY: {item.summary[:500]}")
                 lines.append("")
+
+            lines.append("━━━ MANDATORY INSTRUCTIONS ━━━")
+            lines.append(f"1. Pick EXACTLY ONE story from the {len(items)} item(s) above.")
+            lines.append("2. Your first output line after SCENE: must be:")
+            lines.append("   SELECTED: [number] — [exact original headline]")
+            lines.append("3. Write the scene using ONLY facts, names, and figures from")
+            lines.append("   that ONE selected article. DO NOT blend details from other")
+            lines.append("   items. DO NOT invent events, names, or statistics not present")
+            lines.append("   in the article. If the article says Person A was arrested,")
+            lines.append("   report Person A — never substitute a different person.")
+            lines.append("4. Translate all facts into Qyr terminology AFTER verifying them.")
+            lines.append("")
             lines.append("Write ONLY this scene. Start immediately with SCENE: " + scene_id)
 
         return "\n".join(lines)
@@ -760,6 +791,9 @@ Close with the sign-off line verbatim.""",
                 body, re.DOTALL | re.IGNORECASE
             )
             dialogue = dialogue_match.group(1).strip() if dialogue_match else body.strip()
+            # Strip the SELECTED: commitment line if the model included it in dialogue
+            dialogue = re.sub(r'^SELECTED:\s*\[?\d+\]?[^\n]*\n?', '', dialogue,
+                              flags=re.IGNORECASE).strip()
 
             # Extract IMAGE (exclude bare --- separator lines)
             image_match = re.search(r'^IMAGE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
