@@ -698,110 +698,214 @@ OUTRO (4-5 sentences):
 
 Write ONLY the script. No preamble. No commentary. No JSON. Start immediately with SCENE: INTRO."""
 
+    @staticmethod
+    def _parse_prose_scenes(prose_script: str) -> Dict[str, Dict[str, str]]:
+        """
+        Pre-parse Stage 1 prose output into a dict keyed by scene_id.
+
+        Expected format per scene:
+            SCENE: <SCENE_ID>
+            TITLE: <title text>
+            DIALOGUE:
+            <dialogue block>
+            IMAGE: <image note>
+            ---
+
+        Returns dict: { "INTRO": {"title": ..., "dialogue": ..., "image": ...}, ... }
+        """
+        CANONICAL = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS", "WAR_SPORTS", "FLUFF", "OUTRO"]
+        scenes: Dict[str, Dict[str, str]] = {}
+
+        # Split on scene markers
+        # Pattern: start of SCENE: XXX lines
+        blocks = re.split(r'\n?SCENE:\s*', prose_script, flags=re.IGNORECASE)
+
+        for block in blocks:
+            block = block.strip()
+            if not block:
+                continue
+
+            # First line is the scene_id
+            lines = block.split('\n', 1)
+            scene_id = lines[0].strip().upper()
+            if scene_id not in CANONICAL:
+                continue
+
+            body = lines[1] if len(lines) > 1 else ""
+
+            # Extract TITLE
+            title_match = re.search(r'^TITLE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
+            title = title_match.group(1).strip() if title_match else f"Scene: {scene_id}"
+
+            # Extract DIALOGUE block (everything between DIALOGUE: and IMAGE: or ---)
+            dialogue_match = re.search(
+                r'DIALOGUE:\s*\n(.*?)(?=\nIMAGE:|\n---|\Z)',
+                body, re.DOTALL | re.IGNORECASE
+            )
+            dialogue = dialogue_match.group(1).strip() if dialogue_match else body.strip()
+
+            # Extract IMAGE
+            image_match = re.search(r'^IMAGE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
+            image = image_match.group(1).strip() if image_match else ""
+
+            scenes[scene_id] = {"title": title, "dialogue": dialogue, "image": image}
+
+        return scenes
+
     def _build_json_formatter_prompt(self, prose_script: str,
                                      categorized_news: Dict[str, List["NewsItem"]]) -> tuple[str, str]:
         """
         Stage 2: Convert the prose script into the required JSON structure.
-        Simple reformatting task — model just extracts and structures existing text.
+
+        Pre-parses the prose into scene blocks and injects the actual dialogue
+        text directly into the JSON template — the model just needs to fill in
+        image_focus fields and escape correctly. This prevents the model from
+        regenerating content instead of copying it.
         """
         system = (
-            "You are a JSON formatter. Your ONLY job is to copy the provided broadcast script "
-            "into a valid JSON object. "
-            "CRITICAL: Copy every word of the DIALOGUE sections EXACTLY as written. "
-            "Do NOT paraphrase, summarise, shorten, normalise, or 'clean up' any text. "
-            "Do NOT replace alien terminology with human words. "
-            "Do NOT remove Qyr language like 'Primates', 'Kinetic Sport', 'Paper Faith', "
-            "'Recursive Stupidity', 'Short-Lived', 'Sector 7G', etc. "
-            "If the dialogue says 'Kinetic Sport' you write 'Kinetic Sport'. "
-            "If it says 'Recursive Stupidity Operator' you write 'Recursive Stupidity Operator'. "
-            "You are a copy-paste machine. Every word preserved. No exceptions."
+            "You are a JSON formatter. Your ONLY job is to assemble the provided text fragments "
+            "into a valid JSON object with no modifications whatsoever. "
+            "The anchor_dialogue for each scene is already written — copy it VERBATIM, character-for-character. "
+            "Do NOT paraphrase, summarise, shorten, expand, or alter any dialogue text in any way. "
+            "Do NOT replace alien terminology. Do NOT 'improve' anything. "
+            "Your creative contribution is ONLY the image_focus field — one specific retro sci-fi graphic description per scene. "
+            "Every other field is a direct copy. Output ONLY valid JSON. No markdown fences. No commentary."
         )
 
-        # Build a compact news summary for the image_focus hints
-        news_summary_lines = []
+        # Pre-parse Stage 1 output into scene blocks
+        parsed = self._parse_prose_scenes(prose_script)
+
+        CANONICAL = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS", "WAR_SPORTS", "FLUFF", "OUTRO"]
+
+        # Build image_focus context hints from news headlines
+        image_hints = {}
         for cat, items in categorized_news.items():
             if items:
-                news_summary_lines.append(f"{cat}: {items[0].title}")
-        news_summary = "\n".join(news_summary_lines)
+                image_hints[cat] = items[0].title
 
-        user = f"""Convert this broadcast script into JSON. Preserve all dialogue word-for-word.
+        # If we successfully parsed scenes, build a pre-filled JSON template
+        # where all dialogue is already injected — the model just needs to handle escaping
+        # and write the image_focus fields.
+        if len(parsed) >= 5:
+            # Build the pre-filled scene list showing actual dialogue
+            scene_lines = []
+            for sid in CANONICAL:
+                s = parsed.get(sid, {})
+                title = s.get("title", f"Entropy Dispatch: {sid}")
+                dialogue = s.get("dialogue", f"[Scene {sid} dialogue]")
+                image_hint = s.get("image", image_hints.get(sid, ""))
+
+                # Escape backslashes and double-quotes in the dialogue for safe injection
+                escaped_dialogue = dialogue.replace("\\", "\\\\").replace('"', '\\"')
+                escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
+                escaped_hint = image_hint.replace("\\", "\\\\").replace('"', '\\"')
+
+                scene_lines.append(
+                    f'  {{"scene_id": "{sid}", "scene_title": "{escaped_title}", '
+                    f'"anchor_dialogue": "{escaped_dialogue}", '
+                    f'"stage_direction": "Clinical alien broadcast aesthetic", '
+                    f'"image_focus": "[WRITE: retro sci-fi cel-animation graphic for {sid} — '
+                    f'topic: {escaped_hint[:120]}]"}}'
+                )
+
+            scenes_block = ",\n".join(scene_lines)
+
+            user = f"""Below is a nearly-complete JSON object. Your ONLY task:
+1. Replace each image_focus placeholder ("[WRITE: ...]") with one specific retro sci-fi cel-animation graphic description for that scene.
+2. Ensure the JSON is valid (properly escaped strings, no trailing commas).
+3. Do NOT change anything else. The anchor_dialogue text is final — copy it exactly.
+
+Return ONLY the completed JSON object. No markdown, no commentary.
+
+{{
+  "broadcast_title": "[WRITE: a darkly witty entropy-themed broadcast title for today]",
+  "scenes": [
+{scenes_block}
+  ]
+}}"""
+
+        else:
+            # Fallback: fewer scenes parsed, give the full prose and ask for extraction
+            logger.warning(
+                "Only %d scenes pre-parsed from prose (%d chars) — falling back to full-script extraction.",
+                len(parsed), len(prose_script)
+            )
+            news_summary = "\n".join(
+                f"{cat}: {items[0].title}" for cat, items in categorized_news.items() if items
+            )
+
+            user = f"""Convert this broadcast script into JSON. Copy all dialogue VERBATIM.
 
 SCRIPT:
 {prose_script}
 
-NEWS TOPICS (use to write image_focus for each scene):
+NEWS TOPICS (for image_focus hints only):
 {news_summary}
 
-CRITICAL: The output must contain EXACTLY 7 scene objects — no more, no less.
-The scene_id values must be EXACTLY these 7, in this order:
+Return ONLY valid JSON with exactly 7 scenes in this order:
 INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
 
-Return ONLY this JSON — no markdown, no commentary, nothing else:
 {{
-  "broadcast_title": "<witty entropy-themed title>",
+  "broadcast_title": "...",
   "scenes": [
-    {{
-      "scene_id": "INTRO",
-      "scene_title": "<title from script>",
-      "anchor_dialogue": "<copy dialogue word-for-word from script>",
-      "stage_direction": "<brief mood note>",
-      "image_focus": "<retro sci-fi cel-animation panel specific to today's stories>"
-    }},
-    {{
-      "scene_id": "GLOBAL",
-      "scene_title": "<title from script>",
-      "anchor_dialogue": "<copy dialogue word-for-word from script>",
-      "stage_direction": "<brief mood note>",
-      "image_focus": "<retro sci-fi cel-animation panel specific to the global story>"
-    }},
-    {{
-      "scene_id": "US_NEWS",
-      "scene_title": "<title from script>",
-      "anchor_dialogue": "<copy dialogue word-for-word from script>",
-      "stage_direction": "<brief mood note>",
-      "image_focus": "<retro sci-fi cel-animation panel specific to the US news story>"
-    }},
-    {{
-      "scene_id": "US_POLITICS",
-      "scene_title": "<title from script>",
-      "anchor_dialogue": "<copy dialogue word-for-word from script>",
-      "stage_direction": "<brief mood note>",
-      "image_focus": "<retro sci-fi cel-animation panel specific to the politics story>"
-    }},
-    {{
-      "scene_id": "WAR_SPORTS",
-      "scene_title": "<title from script>",
-      "anchor_dialogue": "<copy dialogue word-for-word from script>",
-      "stage_direction": "<brief mood note>",
-      "image_focus": "<retro sci-fi cel-animation panel specific to the conflict story>"
-    }},
-    {{
-      "scene_id": "FLUFF",
-      "scene_title": "<title from script>",
-      "anchor_dialogue": "<copy dialogue word-for-word from script>",
-      "stage_direction": "<brief mood note>",
-      "image_focus": "<retro sci-fi cel-animation panel specific to the fluff story>"
-    }},
-    {{
-      "scene_id": "OUTRO",
-      "scene_title": "<title from script>",
-      "anchor_dialogue": "<copy dialogue word-for-word from script>",
-      "stage_direction": "<brief mood note>",
-      "image_focus": "QIN network logo on retro sci-fi sign-off panel with blinking transmission-ended light"
-    }}
+    {{"scene_id": "INTRO", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "GLOBAL", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "US_NEWS", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "US_POLITICS", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "WAR_SPORTS", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "FLUFF", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "OUTRO", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}}
   ]
 }}"""
 
         return system, user
 
     @staticmethod
+    def _sanitize_for_json(text: str) -> str:
+        """
+        Normalize common LLM output issues that break JSON parsing.
+
+        LLMs often use typographic curly quotes (\u201c / \u201d) as quotation
+        marks *within* dialogue text. When this text is placed inside a JSON
+        string value, the curly quotes appear as literal characters and are
+        harmless — UNLESS the LLM has used them as the outer delimiters of
+        a JSON string value, which breaks the JSON structure.
+
+        Strategy:
+        - Curly quote pairs that wrap a JSON string value
+          (i.e. appear right after `: ` or `,\n`) are replaced with
+          escaped straight quotes `\"` so they become quoted speech inside
+          the string, not structural JSON delimiters.
+        - Standalone curly quotes mid-string become escaped \" too.
+        - Curly apostrophes → straight apostrophe.
+        - Zero-width characters stripped.
+        """
+        # Replace curly double quotes with escaped straight quotes.
+        # Inside a JSON string value, a literal " must be \".
+        # Whether curly quotes are structural (wrapping the value) or
+        # decorative (quotation marks in the text), replacing with \"
+        # is correct in both cases — the JSON parser will see \" as
+        # an escaped quote inside the string.
+        text = text.replace("\u201c", '\\"').replace("\u201d", '\\"')
+        # Curly single quotes / apostrophes → straight apostrophe (safe inside JSON strings)
+        text = text.replace("\u2018", "'").replace("\u2019", "'")
+        # Zero-width characters
+        text = text.replace("\u200b", "").replace("\ufeff", "")
+        return text
+
+    @staticmethod
     def _extract_json(raw: str) -> dict:
         """
         Extract a JSON object from the LLM response.
 
-        Handles cases where the model wraps output in markdown fences
-        or adds preamble text.
+        Handles cases where the model:
+        - Wraps output in markdown fences
+        - Uses typographic curly quotes inside JSON strings
+        - Adds preamble text before or after the JSON block
         """
+        # Sanitize smart quotes first — this is the most common failure mode
+        raw = QyrTranslator._sanitize_for_json(raw)
+
         # Try direct parse first.
         try:
             return json.loads(raw)
@@ -921,8 +1025,20 @@ Return ONLY this JSON — no markdown, no commentary, nothing else:
             temperature=0.85,
             num_predict=16000,
         )
-        logger.debug("Prose script (%d chars):\n%s", len(prose_script), prose_script)
+        logger.info("Stage 1 complete — prose script: %d chars / %d words",
+                    len(prose_script), len(prose_script.split()))
+        logger.debug("Prose script:\n%s", prose_script)
         print(f"  [Qyr] Stage 1 complete — {len(prose_script.split())} words generated.")
+
+        # Pre-parse prose into scene blocks for logging and Stage 2 injection
+        parsed_scenes = self._parse_prose_scenes(prose_script)
+        logger.info("Stage 1 pre-parse: found %d of 7 expected scenes: %s",
+                    len(parsed_scenes), list(parsed_scenes.keys()))
+        if len(parsed_scenes) < 7:
+            logger.warning(
+                "Stage 1 prose missing scenes. Raw prose (first 2000 chars):\n%s",
+                prose_script[:2000]
+            )
 
         # --- Stage 2: Reformat prose into JSON ---
         logger.info("Stage 2: Converting prose to JSON structure...")
