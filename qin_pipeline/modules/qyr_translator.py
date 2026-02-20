@@ -1,0 +1,807 @@
+"""
+The Qyr Transformation Engine (V2).
+
+Interfaces with a local Ollama instance to translate raw news headlines
+into a cynical alien broadcast script for Anchor-Unit 72.
+
+V2 Enhancements:
+- 7-scene structure (INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO)
+- Full article scraping for deeper context
+- image_focus field for story-specific graphic plates
+- Qyr Analytical Framework for authentic alien perspective
+- Category-aware translation
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import requests
+from bs4 import BeautifulSoup
+
+from .news_fetcher import NewsItem
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_MODEL = "llama3.1"
+CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+
+# newspaper3k kept as optional fallback only
+try:
+    from newspaper import Article
+    HAS_NEWSPAPER = True
+except ImportError:
+    HAS_NEWSPAPER = False
+
+# Domains that block scrapers or are paywalled — skip immediately
+SKIP_DOMAINS = {
+    "news.google.com",        # Google News redirect blob, no real content
+    "reddit.com",             # Login wall
+    "www.reddit.com",         # Login wall
+    "washingtonpost.com",     # Hard paywall
+    "www.washingtonpost.com", # Hard paywall
+    "nytimes.com",            # Hard paywall
+    "www.nytimes.com",        # Hard paywall
+    "wsj.com",                # Hard paywall
+    "www.wsj.com",            # Hard paywall
+    "bloomberg.com",          # Paywall
+    "www.bloomberg.com",      # Paywall
+    "ft.com",                 # Paywall
+    "www.ft.com",             # Paywall
+}
+
+# Browser-like headers so sites don't block us
+SCRAPER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.5",
+}
+
+# CSS selectors to try, in priority order — most specific first
+ARTICLE_SELECTORS = [
+    "article",
+    "[data-component='text-block']",
+    ".article-body",
+    ".article__body",
+    ".story-body",
+    ".post-content",
+    ".entry-content",
+    ".content-body",
+    "main",
+]
+
+
+# ---------------------------------------------------------------
+# Qyr Analytical Framework
+# ---------------------------------------------------------------
+QYR_ANALYTICAL_FRAMEWORK = """
+QYR ANALYTICAL PERSPECTIVE — Apply these lenses to ALL reporting:
+
+1. ENTROPY CALCULUS: Quantify disorder in every story.
+   - "This incident represents a 2.3 microkelvin increase in regional chaos potential"
+   - "Entropy coefficient: elevated. Primate optimization: failing as expected."
+   - "Disorder quotient rising at 0.7% per cycle"
+
+2. TEMPORAL COMPRESSION: Compare human timescales to cosmic ones.
+   - "In the 0.0000001 rotations since their last crisis..."
+   - "This conflict began 847 standard cycles ago (primate reckoning: 'decades')"
+   - "A mere 12 cycles into this iteration of the pattern..."
+
+3. PATTERN RECOGNITION: Highlight predictable primate behavior loops.
+   - "This marks the 47th iteration of this particular failure mode"
+   - "Standard primate protocol: ignore data, repeat error, express surprise"
+   - "Predictability index: 94.7%. The Qyr models hold."
+
+4. SYSTEMIC FRAMING: Events are system outputs, not individual choices.
+   - "The Recursive Stupidity apparatus produced another expected output"
+   - "This is not news to the Qyr. It is confirmation of our models."
+   - "The Paper Faith system continues its entropic decay on schedule"
+
+5. DETACHED QUANTIFICATION: Lead with data, not narrative.
+   - "Metrics: 47 casualties, 3.2 billion Paper Faith units displaced"
+   - "Probability of recurrence within 12 cycles: 94.7%"
+   - "Statistical deviation from baseline: negligible"
+
+6. CHARACTER PROFILING: Treat key primates as recurring cast members.
+   - The Qyr viewing audience bets on these primates, cosplays them, and roots for or against them
+   - Give named individuals a brief character note — their role, their motivation, their fatal flaw
+   - "The primate designated [NAME] — previously observed [PRIOR ACTION] — has once again [NEW ACTION]"
+   - Build narrative continuity: reference past behavior, predict future moves
+   - Treat villains, heroes, and bumbling officials as beloved recurring characters in a long-running drama
+   - "Qyr fan councils are divided: 34% predict capitulation, 66% predict escalation. Viewership is up."
+
+TONE REQUIREMENTS:
+- Never express surprise at primate failures — they are statistically inevitable
+- Treat catastrophes as data points, not tragedies
+- Find dark humor in the gap between primate aspirations and outcomes
+- Occasionally note when a pattern is "interesting" (highest Qyr praise)
+- Use passive voice for primate actions ("was decided" not "they decided")
+- Always maintain clinical superiority
+- WRITE ENOUGH: each story scene must be long enough that a listener fully understands
+  WHO was involved, WHAT happened, WHERE it occurred, WHY it happened, and
+  WHAT the Qyr predict will happen next. Aim for approximately 150 words per story scene.
+
+SEGMENT-SPECIFIC TONE:
+- INTRO: Establish entropy baseline, cold open, tease the top stories like a sports pre-show
+- GLOBAL: Planetary perspective, continental chaos mapping, profile the key primate actors
+- US_NEWS: Regional focus, Sector 7G-Alpha specifics, name the location and institution
+- US_POLITICS: Maximum Recursive Stupidity emphasis, name the politicians, describe the absurdity in full
+- WAR_SPORTS: Frame as athletic competition — full match commentary, roster, score, post-match analysis
+- FLUFF: Bemused curiosity — describe the primate behavior in loving, anthropological detail
+- OUTRO: Summative entropy reading, callback to the day's most dramatic story, sign off
+"""
+
+
+@dataclass
+class Scene:
+    """A single scene in the Entropy Stream broadcast."""
+
+    scene_id: str          # INTRO | GLOBAL | US_NEWS | US_POLITICS | WAR_SPORTS | FLUFF | OUTRO
+    scene_title: str
+    anchor_dialogue: str
+    stage_direction: str   # Brief visual/mood note for the scene
+    image_focus: str = ""  # Specific content description for graphic plate
+
+    def to_dict(self) -> dict:
+        return {
+            "scene_id": self.scene_id,
+            "scene_title": self.scene_title,
+            "anchor_dialogue": self.anchor_dialogue,
+            "stage_direction": self.stage_direction,
+            "image_focus": self.image_focus,
+        }
+
+
+@dataclass
+class BroadcastScript:
+    """Complete broadcast output from the Qyr Transformation Engine."""
+
+    broadcast_title: str
+    scenes: List[Scene] = field(default_factory=list)
+    raw_news: List[Dict[str, str]] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "broadcast_title": self.broadcast_title,
+            "scenes": [s.to_dict() for s in self.scenes],
+            "raw_news": self.raw_news,
+        }
+
+    def full_dialogue(self) -> str:
+        """Concatenate all anchor dialogue for TTS input."""
+        return "\n\n".join(scene.anchor_dialogue for scene in self.scenes)
+
+
+class QyrTranslator:
+    """
+    Sends news items to Ollama and returns a structured BroadcastScript.
+
+    The system prompt encodes Anchor-Unit 72's personality, the Qyr
+    terminology dictionary, and the required JSON output schema.
+    """
+
+    def __init__(
+        self,
+        ollama_url: str = DEFAULT_OLLAMA_URL,
+        model: str = DEFAULT_MODEL,
+        lore_path: Optional[Path] = None,
+        scrape_articles: bool = True,
+        max_article_chars: int = 3000,
+    ):
+        self.ollama_url = ollama_url.rstrip("/")
+        self.model = model
+        self.lore_path = lore_path or CONFIG_DIR / "lore_almanac.json"
+        self.lore = self._load_lore(self.lore_path)
+        self.scrape_articles = scrape_articles and HAS_NEWSPAPER
+        self.max_article_chars = max_article_chars  # Increased to 3000 for richer LLM context
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _load_lore(path: Path) -> dict:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def _scrape_article(self, url: str) -> str:
+        """
+        Download and extract article body text using requests + BeautifulSoup.
+
+        Skips paywalled/redirect domains immediately.
+        Falls back to newspaper3k if BS4 extraction yields too little text.
+        Returns truncated article text or empty string on failure.
+        """
+        if not url or not self.scrape_articles:
+            return ""
+
+        # Skip known bad domains
+        try:
+            from urllib.parse import urlparse
+            domain = urlparse(url).netloc.lower()
+            if domain in SKIP_DOMAINS:
+                logger.debug("Skipping blocked domain: %s", domain)
+                return ""
+        except Exception:
+            pass
+
+        # --- Primary: requests + BeautifulSoup ---
+        try:
+            resp = requests.get(url, headers=SCRAPER_HEADERS, timeout=15, allow_redirects=True)
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+
+            # Remove noise elements
+            for tag in soup(["script", "style", "nav", "header", "footer",
+                             "aside", "form", "noscript", "figure"]):
+                tag.decompose()
+
+            # Try article-level selectors first
+            text = ""
+            for selector in ARTICLE_SELECTORS:
+                element = soup.select_one(selector)
+                if element:
+                    text = element.get_text(separator=" ", strip=True)
+                    if len(text) > 200:  # Meaningful content threshold
+                        break
+
+            # Fallback: grab all paragraph text
+            if len(text) < 200:
+                paras = soup.find_all("p")
+                text = " ".join(p.get_text(strip=True) for p in paras)
+
+            if len(text) > 200:
+                text = text[:self.max_article_chars]
+                logger.info("BS4 scraped %d chars from %s", len(text), url)
+                return text
+
+        except requests.exceptions.HTTPError as e:
+            logger.debug("HTTP error scraping %s: %s", url, e)
+        except requests.exceptions.RequestException as e:
+            logger.debug("Request failed scraping %s: %s", url, e)
+        except Exception as e:
+            logger.debug("BS4 scrape error for %s: %s", url, e)
+
+        # --- Fallback: newspaper3k ---
+        if HAS_NEWSPAPER:
+            try:
+                from newspaper import Article
+                article = Article(url)
+                article.download()
+                article.parse()
+                if article.text and len(article.text) > 200:
+                    text = article.text[:self.max_article_chars]
+                    logger.info("newspaper3k scraped %d chars from %s", len(text), url)
+                    return text
+            except Exception as e:
+                logger.debug("newspaper3k failed for %s: %s", url, e)
+
+        logger.debug("No article text extracted from %s", url)
+        return ""
+
+    def _build_system_prompt(self) -> str:
+        """Assemble the full system prompt from the lore almanac."""
+        terminology = self.lore["terminology"]
+        anchor = self.lore["anchor_unit_72"]
+        fmt = self.lore["broadcast_format"]
+
+        term_block = "\n".join(
+            f'  - "{k}" → "{v}"' for k, v in terminology.items()
+        )
+        personality_block = "\n".join(f"  - {p}" for p in anchor["personality"])
+        catchphrase_block = "\n".join(f'  - "{c}"' for c in anchor["catchphrases"])
+
+        return f"""You are **{anchor['designation']}**, {anchor['role']} for {fmt['network']}.
+
+PERSONALITY:
+{personality_block}
+
+CATCHPHRASES (use or adapt these freely):
+{catchphrase_block}
+
+TERMINOLOGY — always replace Earth terms with Qyr equivalents:
+{term_block}
+
+SIGN-OFF LINE: "{anchor['sign_off']}"
+
+{QYR_ANALYTICAL_FRAMEWORK}
+
+OUTPUT FORMAT — you MUST return ONLY a valid JSON object (no markdown fences,
+no commentary outside the JSON). The schema:
+
+{{
+  "broadcast_title": "<witty, entropy-themed title for today's broadcast>",
+  "scenes": [
+    {{
+      "scene_id": "INTRO",
+      "scene_title": "Entropy Status: [Metric]",
+      "anchor_dialogue": "<4-5 sentences: open with today's entropy reading, tease each of the 5 stories being covered by name like a sports pre-show hype reel, set the clinical tone, make the audience want to keep watching>",
+      "stage_direction": "<visual/mood note>",
+      "image_focus": "QIN network logo on a retro sci-fi control panel with blinking lights, orbital rings showing today's entropy reading as a dial gauge, alien glyphs listing today's top story headlines as scrolling ticker text"
+    }},
+    {{
+      "scene_id": "GLOBAL",
+      "scene_title": "<Qyr-translated global headline>",
+      "anchor_dialogue": "<MINIMUM 150 WORDS. Cover the full WHO-WHAT-WHERE-WHY: name every key individual involved and give them a character note, name the country/region precisely, describe the sequence of events that led here, cite real statistics or figures, explain the stakes, apply entropy framing, profile the key primate actors as fan-favourite characters, end with a Qyr prediction for what happens next>",
+      "stage_direction": "<visual mood>",
+      "image_focus": "<Describe a specific retro sci-fi graphic panel that illustrates THIS story. Name the actual country or region on a cel-shaded planet map with a blinking marker. Include a cheesy graphic element directly related to the story — e.g. a cartoon rocket if it is about space, a tiny illustrated crown if about royalty, a coin stack if about money. Add a fake Qyr data readout showing the real statistic or figure from the story. Be specific to the actual news event.>"
+    }},
+    {{
+      "scene_id": "US_NEWS",
+      "scene_title": "<Qyr-translated US domestic headline>",
+      "anchor_dialogue": "<MINIMUM 150 WORDS. Cover the full WHO-WHAT-WHERE-WHY: name the specific city/state, the institutions, and the people involved, describe the chain of events in detail, include real numbers or policy specifics from the story, identify what systemic pattern this represents, give the key players a character profile the audience can root for or against, end with a Qyr probability assessment>",
+      "stage_direction": "<visual mood>",
+      "image_focus": "<Describe a specific retro sci-fi graphic panel for THIS story. Show a cel-shaded map of the specific US state or city involved with a blinking arrow pointing to the location. Include a cheesy illustrated icon that represents the story topic. Add a fake Qyr scanner readout showing a real number or stat from the story. Name the actual place and event so the image is unmistakably about this specific story.>"
+    }},
+    {{
+      "scene_id": "US_POLITICS",
+      "scene_title": "<Recursive Stupidity dispatch title>",
+      "anchor_dialogue": "<MINIMUM 150 WORDS. MAXIMUM sardonic tone. Name every politician, committee, or institution involved, quote or paraphrase what was actually said or done, include dollar amounts, vote counts, or policy specifics, trace the full arc of the stupidity from cause to effect, profile the politicians as beloved/despised recurring characters in the Qyr viewing canon, note which Qyr fan factions are rooting for which outcome, end with the Recursive Stupidity index reading>",
+      "stage_direction": "<visual mood>",
+      "image_focus": "<Describe a specific retro sci-fi graphic for THIS political story. A cheesy flowchart on a glowing panel showing the actual decision or policy as labeled boxes connected by arrows, in Qyr alien style. Include cartoon caricature icons of the political institution involved (a tiny illustrated building, a gavel, a money bag). Add a blinking 'RECURSIVE STUPIDITY INDEX' gauge with a needle pointing to a hilariously high number. Name the actual bill, policy, or political event specifically.>"
+    }},
+    {{
+      "scene_id": "WAR_SPORTS",
+      "scene_title": "<Kinetic Sport match title e.g. 'Region X vs Region Y — Match 847'>",
+      "anchor_dialogue": "<MINIMUM 150 WORDS. Full sports broadcast treatment: name the two teams/factions and their home regions, give a pre-match roster note on key players, describe the current score and territorial standings, narrate the key plays from this cycle, cite casualty or displacement figures as stats, include colour commentary from a Qyr analyst, note which Qyr fan clubs are backing which team and the current betting odds, close with post-match analysis and next-fixture prediction>",
+      "stage_direction": "<visual mood>",
+      "image_focus": "<Describe a specific retro sci-fi sports scoreboard graphic for THIS conflict. Show a cel-shaded tactical grid map of the actual region with two team colors and named faction tokens. Include a cheesy scoreboard panel at the top showing team names and a score using real casualty or territorial figures from the story. Add a blinking 'MATCH STATS' sidebar with 2-3 fake but story-specific statistics. Make it look like a 1970s TV sports broadcast overlay but in alien style.>"
+    }},
+    {{
+      "scene_id": "FLUFF",
+      "scene_title": "<lighter Qyr-translated headline>",
+      "anchor_dialogue": "<MINIMUM 100 WORDS. Describe in loving anthropological detail exactly what the primates did, said, or created — name names, places, and numbers. Express genuine bemused fascination as though filing a field report on an exotic species. Note which aspect of the behavior the Qyr find most confusing or delightful. End with a dry clinical observation that inadvertently reveals the Qyr find this segment the highlight of their cycle>",
+      "stage_direction": "<visual mood>",
+      "image_focus": "<Describe a specific retro sci-fi specimen observation graphic for THIS fluff story. Show a circular viewport with a cute cel-shaded cartoon illustration of the actual subject of the story — the specific animal, celebrity, food, trend, or object involved. Surround it with cheesy fake Qyr scientific measurement gauges labeled with humorous pseudo-scientific terms directly related to the story. Add a blinking 'SPECIMEN CLASSIFICATION' panel naming the specific thing being observed.>"
+    }},
+    {{
+      "scene_id": "OUTRO",
+      "scene_title": "End Transmission",
+      "anchor_dialogue": "<4-5 sentences: recite today's final entropy index, call back to the day's most dramatic story with a one-line kicker, tease what the Qyr models predict for next cycle, close with the sign-off line>",
+      "stage_direction": "<visual mood>",
+      "image_focus": "QIN network logo on a retro sci-fi sign-off panel, entropy wave gauge showing today's final reading, blinking 'TRANSMISSION ENDED' indicator light, stars visible through a porthole window in the background"
+    }}
+  ]
+}}
+
+CRITICAL RULES:
+1. Exactly 7 scenes: INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO.
+2. Translate ALL Earth concepts using the terminology map above.
+3. Maintain clinical, bored superiority throughout — but write with ENERGY. This is entertainment.
+4. SUBSTANCE IS MANDATORY: story scenes MUST hit the minimum word counts. Vague generalities are a critical failure.
+5. The broadcast_title should be darkly humorous and entropy-themed.
+6. USE THE FULL CONTEXT provided — mine every fact, name, number, and detail from the article.
+7. image_focus MUST describe the DATA/content for graphic plates — NOT generic newsroom imagery.
+8. Apply the Qyr Analytical Framework: entropy metrics, pattern recognition, character profiling, systemic framing.
+9. WAR_SPORTS is a full sports broadcast — roster, score, commentary, betting odds, post-match analysis.
+10. US_POLITICS gets MAXIMUM Recursive Stupidity treatment — name names, quote the absurdity.
+11. Named individuals are CHARACTERS. Profile them. The audience has favourites. Fan engagement depends on it.
+12. Return ONLY the JSON. No extra text before or after."""
+
+    def _build_user_prompt(self, news_items: List[NewsItem]) -> str:
+        """Format the fetched news into a prompt for the LLM."""
+        lines = ["Today's raw intelligence from Sector 7G:\n"]
+
+        for i, item in enumerate(news_items, 1):
+            lines.append(f"═══ HEADLINE {i} ═══")
+            lines.append(f"TITLE: {item.title}")
+            lines.append(f"SOURCE: {item.source}")
+            if item.category:
+                lines.append(f"CATEGORY: {item.category}")
+
+            # Try to get full article content
+            if item.url and self.scrape_articles:
+                full_text = self._scrape_article(item.url)
+                if full_text:
+                    lines.append(f"FULL ARTICLE CONTEXT:\n{full_text}")
+                else:
+                    lines.append(f"SUMMARY: {item.summary}")
+            else:
+                lines.append(f"SUMMARY: {item.summary}")
+
+            lines.append("")
+
+        lines.append("═══════════════════════════════════════")
+        lines.append("Select ONE story for each category: GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF.")
+        lines.append("Use the FULL CONTEXT provided to create detailed, fact-rich dialogue.")
+        lines.append("Apply the Qyr Analytical Framework to each story.")
+        lines.append("Produce the 7-scene Entropy Stream broadcast.")
+
+        return "\n".join(lines)
+
+    def _build_categorized_user_prompt(self, categorized_news: Dict[str, List[NewsItem]]) -> str:
+        """Format categorized news into a prompt for the LLM."""
+        lines = ["Today's categorized intelligence from Sector 7G:\n"]
+
+        for category, items in categorized_news.items():
+            lines.append(f"═══ CATEGORY: {category} ═══")
+            for i, item in enumerate(items, 1):
+                lines.append(f"  [{i}] TITLE: {item.title}")
+                lines.append(f"      SOURCE: {item.source}")
+
+                # Try to get full article content (up to max_article_chars)
+                if item.url and self.scrape_articles:
+                    full_text = self._scrape_article(item.url)
+                    if full_text:
+                        lines.append(f"      FULL CONTEXT:\n{full_text}")
+                    else:
+                        lines.append(f"      SUMMARY: {item.summary[:500]}")
+                else:
+                    lines.append(f"      SUMMARY: {item.summary[:500]}")
+            lines.append("")
+
+        lines.append("═══════════════════════════════════════")
+        lines.append("Select ONE story from each category for the broadcast:")
+        lines.append("  - GLOBAL category → GLOBAL scene")
+        lines.append("  - US_NEWS category → US_NEWS scene")
+        lines.append("  - US_POLITICS category → US_POLITICS scene")
+        lines.append("  - WAR_SPORTS category → WAR_SPORTS scene")
+        lines.append("  - FLUFF category → FLUFF scene")
+        lines.append("")
+        lines.append("Use the FULL CONTEXT to create detailed, fact-rich dialogue.")
+        lines.append("Apply entropy metrics and the Qyr Analytical Framework.")
+        lines.append("Produce the complete 7-scene Entropy Stream broadcast.")
+
+        return "\n".join(lines)
+
+    def _call_ollama(self, system: str, user: str, temperature: float = 0.8,
+                     num_predict: int = 16000) -> str:
+        """Send a chat completion request to the local Ollama server."""
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "stream": False,
+            "options": {
+                "temperature": temperature,
+                "num_predict": num_predict,
+            },
+        }
+        url = f"{self.ollama_url}/api/chat"
+        logger.info("Calling Ollama at %s (model=%s)", url, self.model)
+        resp = requests.post(url, json=payload, timeout=600)
+        resp.raise_for_status()
+        return resp.json()["message"]["content"]
+
+    def _build_prose_system_prompt(self) -> str:
+        """
+        System prompt for Stage 1: generate rich prose script only.
+        No JSON required — the model writes freely, producing full-length dialogue.
+        """
+        terminology = self.lore["terminology"]
+        anchor = self.lore["anchor_unit_72"]
+        fmt = self.lore["broadcast_format"]
+
+        term_block = "\n".join(
+            f'  - "{k}" → "{v}"' for k, v in terminology.items()
+        )
+        personality_block = "\n".join(f"  - {p}" for p in anchor["personality"])
+        catchphrase_block = "\n".join(f'  - "{c}"' for c in anchor["catchphrases"])
+
+        return f"""You are **{anchor['designation']}**, {anchor['role']} for {fmt['network']}.
+
+PERSONALITY:
+{personality_block}
+
+CATCHPHRASES (use or adapt freely):
+{catchphrase_block}
+
+TERMINOLOGY — always replace Earth terms with Qyr equivalents:
+{term_block}
+
+SIGN-OFF LINE: "{anchor['sign_off']}"
+
+{QYR_ANALYTICAL_FRAMEWORK}
+
+Write a complete 7-scene broadcast script. Use this exact format for each scene:
+
+SCENE: [SCENE_ID]
+TITLE: [scene title]
+DIALOGUE:
+[full anchor dialogue here]
+IMAGE: [one sentence describing the graphic panel for this scene]
+---
+
+Scene IDs in order: INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
+
+DIALOGUE REQUIREMENTS — non-negotiable:
+- INTRO: 4-5 sentences. Tease all 5 stories by name like a sports pre-show.
+- GLOBAL: MINIMUM 150 WORDS. Full WHO-WHAT-WHERE-WHY. Name individuals, cite real figures, profile key actors as fan-favourite characters, end with Qyr prediction.
+- US_NEWS: MINIMUM 150 WORDS. Full WHO-WHAT-WHERE-WHY. Name city/state/institution/people, real numbers, character profiles, Qyr probability assessment.
+- US_POLITICS: MINIMUM 150 WORDS. Name every politician, quote what was said/done, dollar amounts, vote counts, profile as beloved/despised recurring characters, Qyr fan faction split, Recursive Stupidity Index reading.
+- WAR_SPORTS: MINIMUM 150 WORDS. Full sports broadcast — team names, roster notes, current score using real figures, key plays this cycle, colour commentary, Qyr fan club betting odds, post-match analysis.
+- FLUFF: MINIMUM 100 WORDS. Loving anthropological detail — names, places, numbers. Bemused Qyr field report tone. End with the Qyr secretly loving this segment.
+- OUTRO: 4-5 sentences. Final entropy index, callback to today's best story, sign-off line.
+
+Write ONLY the script. No commentary. No JSON."""
+
+    def _build_json_formatter_prompt(self, prose_script: str,
+                                     categorized_news: Dict[str, List["NewsItem"]]) -> tuple[str, str]:
+        """
+        Stage 2: Convert the prose script into the required JSON structure.
+        Simple reformatting task — model just extracts and structures existing text.
+        """
+        system = (
+            "You are a JSON formatter. Your only job is to convert the provided broadcast script "
+            "into a valid JSON object. Extract the content exactly as written — do not summarise, "
+            "shorten, or rewrite any dialogue. Preserve every word."
+        )
+
+        # Build a compact news summary for the image_focus hints
+        news_summary_lines = []
+        for cat, items in categorized_news.items():
+            if items:
+                news_summary_lines.append(f"{cat}: {items[0].title}")
+        news_summary = "\n".join(news_summary_lines)
+
+        user = f"""Convert this broadcast script into JSON. Preserve all dialogue word-for-word.
+
+SCRIPT:
+{prose_script}
+
+NEWS TOPICS (use to write image_focus for each scene):
+{news_summary}
+
+CRITICAL: The output must contain EXACTLY 7 scene objects — no more, no less.
+The scene_id values must be EXACTLY these 7, in this order:
+INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
+
+Return ONLY this JSON — no markdown, no commentary, nothing else:
+{{
+  "broadcast_title": "<witty entropy-themed title>",
+  "scenes": [
+    {{
+      "scene_id": "INTRO",
+      "scene_title": "<title from script>",
+      "anchor_dialogue": "<copy dialogue word-for-word from script>",
+      "stage_direction": "<brief mood note>",
+      "image_focus": "<retro sci-fi cel-animation panel specific to today's stories>"
+    }},
+    {{
+      "scene_id": "GLOBAL",
+      "scene_title": "<title from script>",
+      "anchor_dialogue": "<copy dialogue word-for-word from script>",
+      "stage_direction": "<brief mood note>",
+      "image_focus": "<retro sci-fi cel-animation panel specific to the global story>"
+    }},
+    {{
+      "scene_id": "US_NEWS",
+      "scene_title": "<title from script>",
+      "anchor_dialogue": "<copy dialogue word-for-word from script>",
+      "stage_direction": "<brief mood note>",
+      "image_focus": "<retro sci-fi cel-animation panel specific to the US news story>"
+    }},
+    {{
+      "scene_id": "US_POLITICS",
+      "scene_title": "<title from script>",
+      "anchor_dialogue": "<copy dialogue word-for-word from script>",
+      "stage_direction": "<brief mood note>",
+      "image_focus": "<retro sci-fi cel-animation panel specific to the politics story>"
+    }},
+    {{
+      "scene_id": "WAR_SPORTS",
+      "scene_title": "<title from script>",
+      "anchor_dialogue": "<copy dialogue word-for-word from script>",
+      "stage_direction": "<brief mood note>",
+      "image_focus": "<retro sci-fi cel-animation panel specific to the conflict story>"
+    }},
+    {{
+      "scene_id": "FLUFF",
+      "scene_title": "<title from script>",
+      "anchor_dialogue": "<copy dialogue word-for-word from script>",
+      "stage_direction": "<brief mood note>",
+      "image_focus": "<retro sci-fi cel-animation panel specific to the fluff story>"
+    }},
+    {{
+      "scene_id": "OUTRO",
+      "scene_title": "<title from script>",
+      "anchor_dialogue": "<copy dialogue word-for-word from script>",
+      "stage_direction": "<brief mood note>",
+      "image_focus": "QIN network logo on retro sci-fi sign-off panel with blinking transmission-ended light"
+    }}
+  ]
+}}"""
+
+        return system, user
+
+    @staticmethod
+    def _extract_json(raw: str) -> dict:
+        """
+        Extract a JSON object from the LLM response.
+
+        Handles cases where the model wraps output in markdown fences
+        or adds preamble text.
+        """
+        # Try direct parse first.
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            pass
+
+        # Strip markdown code fences.
+        cleaned = re.sub(r"```(?:json)?\s*", "", raw)
+        cleaned = cleaned.strip().rstrip("`")
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            pass
+
+        # Last resort: find the first { ... } block.
+        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group())
+            except json.JSONDecodeError:
+                pass
+
+        # Log the full raw response to help diagnose truncation issues.
+        logger.error(
+            "JSON extraction failed. Full raw LLM response (%d chars):\n%s",
+            len(raw), raw
+        )
+        raise ValueError(
+            f"Could not extract valid JSON from LLM response "
+            f"({len(raw)} chars). Response may be truncated — try increasing "
+            f"num_predict. First 500 chars:\n{raw[:500]}"
+        )
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def translate(self, news_items: List[NewsItem]) -> BroadcastScript:
+        """
+        Translate a list of NewsItem objects into a full BroadcastScript.
+
+        Raises ValueError if the LLM does not return parseable JSON or
+        if the response does not contain exactly 7 scenes.
+        """
+        if len(news_items) < 5:
+            raise ValueError("Need at least 5 news items for a 7-scene broadcast.")
+
+        system_prompt = self._build_system_prompt()
+        user_prompt = self._build_user_prompt(news_items)
+
+        logger.debug("User prompt length: %d chars", len(user_prompt))
+
+        raw_response = self._call_ollama(system_prompt, user_prompt)
+
+        logger.debug("Raw LLM response:\n%s", raw_response)
+        data = self._extract_json(raw_response)
+
+        # Validate structure — with deduplication recovery.
+        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS",
+                                "WAR_SPORTS", "FLUFF", "OUTRO"]
+        raw_scenes = data.get("scenes", [])
+        if len(raw_scenes) != 7:
+            logger.warning("Got %d scenes — filtering to canonical 7.", len(raw_scenes))
+            seen = {}
+            for s in raw_scenes:
+                sid = s.get("scene_id", "")
+                if sid in CANONICAL_SCENE_IDS and sid not in seen:
+                    seen[sid] = s
+            raw_scenes = [seen[sid] for sid in CANONICAL_SCENE_IDS if sid in seen]
+        if len(raw_scenes) != 7:
+            raise ValueError(f"Expected 7 scenes, got {len(raw_scenes)} after recovery.")
+
+        scenes = [
+            Scene(
+                scene_id=s["scene_id"],
+                scene_title=s["scene_title"],
+                anchor_dialogue=s["anchor_dialogue"],
+                stage_direction=s.get("stage_direction", ""),
+                image_focus=s.get("image_focus", ""),
+            )
+            for s in raw_scenes
+        ]
+
+        return BroadcastScript(
+            broadcast_title=data.get("broadcast_title", "Untitled Entropy Stream"),
+            scenes=scenes,
+            raw_news=[item.to_dict() for item in news_items],
+        )
+
+    def translate_categorized(self, categorized_news: Dict[str, List[NewsItem]]) -> BroadcastScript:
+        """
+        Translate categorized news into a full BroadcastScript.
+
+        Uses a two-stage approach:
+          Stage 1 — Generate rich prose script (no JSON constraints, full-length dialogue).
+          Stage 2 — Reformat prose into JSON (simple extraction, preserves every word).
+
+        Args:
+            categorized_news: Dict mapping category to list of NewsItem.
+
+        Returns:
+            BroadcastScript with 7 scenes.
+        """
+        # Validate we have enough content
+        total_items = sum(len(items) for items in categorized_news.values())
+        if total_items < 5:
+            raise ValueError(f"Need at least 5 news items, got {total_items}.")
+
+        # --- Stage 1: Generate rich prose script ---
+        logger.info("Stage 1: Generating prose broadcast script...")
+        print("  [Qyr] Stage 1/2 — Writing broadcast script (prose)...")
+        prose_system = self._build_prose_system_prompt()
+        prose_user = self._build_categorized_user_prompt(categorized_news)
+
+        prose_script = self._call_ollama(
+            prose_system, prose_user,
+            temperature=0.85,
+            num_predict=16000,
+        )
+        logger.debug("Prose script (%d chars):\n%s", len(prose_script), prose_script)
+        print(f"  [Qyr] Stage 1 complete — {len(prose_script.split())} words generated.")
+
+        # --- Stage 2: Reformat prose into JSON ---
+        logger.info("Stage 2: Converting prose to JSON structure...")
+        print("  [Qyr] Stage 2/2 — Formatting into JSON structure...")
+        json_system, json_user = self._build_json_formatter_prompt(prose_script, categorized_news)
+
+        raw_response = self._call_ollama(
+            json_system, json_user,
+            temperature=0.1,   # Low temp — this is mechanical formatting, not creative
+            num_predict=16000,
+        )
+        logger.debug("JSON formatter response (%d chars):\n%s", len(raw_response), raw_response)
+
+        data = self._extract_json(raw_response)
+
+        # Validate structure — with deduplication recovery.
+        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS",
+                                "WAR_SPORTS", "FLUFF", "OUTRO"]
+
+        raw_scenes = data.get("scenes", [])
+
+        # If the formatter produced too many, keep only the canonical 7 in order.
+        if len(raw_scenes) != 7:
+            logger.warning(
+                "Formatter produced %d scenes — filtering to canonical 7.", len(raw_scenes)
+            )
+            seen = {}
+            for s in raw_scenes:
+                sid = s.get("scene_id", "")
+                if sid in CANONICAL_SCENE_IDS and sid not in seen:
+                    seen[sid] = s
+            raw_scenes = [seen[sid] for sid in CANONICAL_SCENE_IDS if sid in seen]
+
+        if len(raw_scenes) != 7:
+            raise ValueError(
+                f"Expected exactly 7 scenes after recovery, got {len(raw_scenes)}. "
+                f"Scene IDs found: {[s.get('scene_id') for s in raw_scenes]}"
+            )
+
+        scenes = [
+            Scene(
+                scene_id=s["scene_id"],
+                scene_title=s["scene_title"],
+                anchor_dialogue=s["anchor_dialogue"],
+                stage_direction=s.get("stage_direction", ""),
+                image_focus=s.get("image_focus", ""),
+            )
+            for s in raw_scenes
+        ]
+
+        # Flatten categorized news for raw_news field
+        all_items = []
+        for items in categorized_news.values():
+            all_items.extend(items)
+
+        return BroadcastScript(
+            broadcast_title=data.get("broadcast_title", "Untitled Entropy Stream"),
+            scenes=scenes,
+            raw_news=[item.to_dict() for item in all_items],
+        )

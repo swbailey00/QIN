@@ -1,0 +1,15 @@
+# QIN Pipeline — The Qyr Interstellar Network
+
+# Core dependencies
+feedparser>=6.0.0
+requests>=2.31.0
+
+# ComfyUI WebSocket progress monitoring (optional but recommended)
+websocket-client>=1.6.0
+
+# Article scraping for deeper news context (optional but recommended)
+# Provides full article text instead of just RSS summaries
+newspaper3k>=0.2.8
+
+# TTS (optional — pipeline falls back to .txt if not installed)
+# TTS>=0.22.0
