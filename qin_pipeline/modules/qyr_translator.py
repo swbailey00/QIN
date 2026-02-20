@@ -741,6 +741,8 @@ Close with the sign-off line verbatim.""",
         title = title_match.group(1).strip() if title_match else f"Entropy Dispatch: {scene_id}"
         dialogue = re.sub(r'^TITLE:.*$\n?', '', dialogue, flags=re.MULTILINE | re.IGNORECASE)
         dialogue = re.sub(r'^DIALOGUE:\s*\n?', '', dialogue, flags=re.MULTILINE | re.IGNORECASE)
+        dialogue = re.sub(r'^SELECTED:\s*\[?\d+\]?[^\n]*\n?', '', dialogue,
+                          flags=re.MULTILINE | re.IGNORECASE)
         dialogue = re.sub(r'\nIMAGE:.*$', '', dialogue, flags=re.DOTALL | re.IGNORECASE).strip()
         image_match = re.search(r'^IMAGE:\s*(.+)$', raw, re.MULTILINE | re.IGNORECASE)
         image = image_match.group(1).strip() if image_match else ""
@@ -791,9 +793,9 @@ Close with the sign-off line verbatim.""",
                 body, re.DOTALL | re.IGNORECASE
             )
             dialogue = dialogue_match.group(1).strip() if dialogue_match else body.strip()
-            # Strip the SELECTED: commitment line if the model included it in dialogue
+            # Strip SELECTED: commitment lines wherever they appear in the dialogue
             dialogue = re.sub(r'^SELECTED:\s*\[?\d+\]?[^\n]*\n?', '', dialogue,
-                              flags=re.IGNORECASE).strip()
+                              flags=re.MULTILINE | re.IGNORECASE).strip()
 
             # Extract IMAGE (exclude bare --- separator lines)
             image_match = re.search(r'^IMAGE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
