@@ -761,9 +761,11 @@ Close with the sign-off line verbatim.""",
             )
             dialogue = dialogue_match.group(1).strip() if dialogue_match else body.strip()
 
-            # Extract IMAGE
+            # Extract IMAGE (exclude bare --- separator lines)
             image_match = re.search(r'^IMAGE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
             image = image_match.group(1).strip() if image_match else ""
+            if image in ("---", "-", ""):
+                image = ""
 
             scenes[scene_id] = {"title": title, "dialogue": dialogue, "image": image}
 
@@ -1086,79 +1088,105 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         logger.info("All scenes generated: %d words across 7 scenes: %s",
                     total_words, list(parsed_scenes.keys()))
 
-        # --- Stage 2: Reformat all scenes into JSON ---
-        print("  [Qyr] Stage 2 — Assembling JSON structure...")
-        logger.info("Stage 2: Converting parsed scenes to JSON structure...")
-
-        # Build a combined prose script from parsed scenes for the formatter
-        prose_parts = []
-        for sid in CANONICAL_SCENE_IDS:
-            s = parsed_scenes.get(sid, {})
-            prose_parts.append(
-                f"SCENE: {sid}\n"
-                f"TITLE: {s.get('title', sid)}\n"
-                f"DIALOGUE:\n{s.get('dialogue', '')}\n"
-                f"IMAGE: {s.get('image', '')}\n"
-                f"---"
-            )
-        combined_prose = "\n\n".join(prose_parts)
-
-        json_system, json_user = self._build_json_formatter_prompt(combined_prose, categorized_news)
-        raw_response = self._call_ollama(
-            json_system, json_user,
-            temperature=0.1,
-            num_predict=16000,
-            num_ctx=32768,
+        # --- Stage 2: Generate broadcast_title + image_focus lines (tiny call) ---
+        # The dialogue is already done and stored in parsed_scenes. We only need the
+        # LLM to produce: one broadcast_title line + one image_focus line per scene.
+        # This is a ~200-token output — no JSON, no risk of truncation.
+        print("  [Qyr] Stage 2 — Generating titles and image descriptions...")
+        broadcast_title, image_focuses = self._generate_titles_and_images(
+            parsed_scenes, CANONICAL_SCENE_IDS
         )
-        logger.debug("JSON formatter response (%d chars):\n%s", len(raw_response), raw_response)
 
-        data = self._extract_json(raw_response)
-
-        # Validate and recover
-        raw_scenes = data.get("scenes", [])
-        if len(raw_scenes) != 7:
-            logger.warning("Formatter produced %d scenes — filtering to canonical 7.", len(raw_scenes))
-            seen = {}
-            for s in raw_scenes:
-                sid = s.get("scene_id", "")
-                if sid in CANONICAL_SCENE_IDS and sid not in seen:
-                    seen[sid] = s
-            raw_scenes = [seen[sid] for sid in CANONICAL_SCENE_IDS if sid in seen]
-
-        # Hard fallback: if JSON formatter completely failed, build scenes directly
-        # from the parsed_scenes dict — zero dependence on LLM JSON compliance
-        if len(raw_scenes) != 7:
-            logger.error(
-                "JSON formatter failed (%d scenes). Building scenes directly from parsed output.",
-                len(raw_scenes)
-            )
-            raw_scenes = [
-                {
-                    "scene_id": sid,
-                    "scene_title": parsed_scenes.get(sid, {}).get("title", f"Scene: {sid}"),
-                    "anchor_dialogue": parsed_scenes.get(sid, {}).get("dialogue", ""),
-                    "stage_direction": "Clinical alien broadcast aesthetic.",
-                    "image_focus": parsed_scenes.get(sid, {}).get("image", ""),
-                }
-                for sid in CANONICAL_SCENE_IDS
-            ]
-
+        # --- Assemble BroadcastScript directly in Python — no JSON parsing needed ---
         scenes = [
             Scene(
-                scene_id=s["scene_id"],
-                scene_title=s["scene_title"],
-                anchor_dialogue=s["anchor_dialogue"],
-                stage_direction=s.get("stage_direction", ""),
-                image_focus=s.get("image_focus", ""),
+                scene_id=sid,
+                scene_title=parsed_scenes.get(sid, {}).get("title", f"Entropy Dispatch: {sid}"),
+                anchor_dialogue=parsed_scenes.get(sid, {}).get("dialogue", ""),
+                stage_direction="Clinical alien broadcast aesthetic.",
+                image_focus=image_focuses.get(sid, parsed_scenes.get(sid, {}).get("image", "")),
             )
-            for s in raw_scenes
+            for sid in CANONICAL_SCENE_IDS
         ]
 
-        # Flatten categorized news for raw_news field
         all_items = [item for items in categorized_news.values() for item in items]
-
         return BroadcastScript(
-            broadcast_title=data.get("broadcast_title", "Entropy Stream: Daily Filing"),
+            broadcast_title=broadcast_title,
             scenes=scenes,
             raw_news=[item.to_dict() for item in all_items],
         )
+
+    def _generate_titles_and_images(
+        self,
+        parsed_scenes: Dict[str, Dict[str, str]],
+        canonical_ids: List[str],
+    ) -> tuple[str, Dict[str, str]]:
+        """
+        Tiny Stage 2 call: ask the LLM to write only the broadcast_title and
+        one image_focus line per scene. Plain text output, no JSON.
+
+        Returns:
+            (broadcast_title, {scene_id: image_focus_text})
+        """
+        # Build a compact scene summary for context
+        scene_summary = "\n".join(
+            f"  {sid}: {parsed_scenes.get(sid, {}).get('title', sid)}"
+            for sid in canonical_ids
+        )
+
+        system = (
+            "You are a creative director for the Qyr Interstellar Network. "
+            "Write in the Qyr voice: ancient, cynical, darkly humorous alien observers. "
+            "Output ONLY the requested lines. No preamble, no explanation, no JSON."
+        )
+
+        user = f"""Today's broadcast covers these 7 scenes:
+{scene_summary}
+
+Write the following — each on its own line, in order:
+
+LINE 1: TITLE: [A darkly witty entropy-themed broadcast title for today's full show]
+LINE 2: IMG_INTRO: [Retro sci-fi cel-animation panel: QIN logo with entropy dial, story teasers scrolling]
+LINE 3: IMG_GLOBAL: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('GLOBAL', {}).get('title', 'global story')}]
+LINE 4: IMG_US_NEWS: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('US_NEWS', {}).get('title', 'US news story')}]
+LINE 5: IMG_US_POLITICS: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('US_POLITICS', {}).get('title', 'politics story')}]
+LINE 6: IMG_WAR_SPORTS: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('WAR_SPORTS', {}).get('title', 'conflict story')}]
+LINE 7: IMG_FLUFF: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('FLUFF', {}).get('title', 'fluff story')}]
+LINE 8: IMG_OUTRO: [Retro sci-fi sign-off panel: QIN logo, blinking TRANSMISSION ENDED light, starfield]
+
+Each line must start with its label (TITLE:, IMG_INTRO:, etc.) and contain one descriptive sentence."""
+
+        raw = self._call_ollama(system, user, temperature=0.7, num_predict=800, num_ctx=4096)
+        logger.debug("Titles/images response:\n%s", raw)
+
+        # Parse line-by-line
+        broadcast_title = "Entropy Stream: Daily Filing"
+        image_focuses: Dict[str, str] = {}
+
+        label_to_scene = {
+            "IMG_INTRO":      "INTRO",
+            "IMG_GLOBAL":     "GLOBAL",
+            "IMG_US_NEWS":    "US_NEWS",
+            "IMG_US_POLITICS":"US_POLITICS",
+            "IMG_WAR_SPORTS": "WAR_SPORTS",
+            "IMG_FLUFF":      "FLUFF",
+            "IMG_OUTRO":      "OUTRO",
+        }
+
+        for line in raw.splitlines():
+            line = line.strip()
+            if line.upper().startswith("TITLE:"):
+                broadcast_title = line[6:].strip().strip('"')
+            else:
+                for label, scene_id in label_to_scene.items():
+                    if line.upper().startswith(label + ":"):
+                        image_focuses[scene_id] = line[len(label)+1:].strip().strip('"')
+                        break
+
+        # Fill any missing image_focuses from the parsed IMAGE: lines
+        for sid in canonical_ids:
+            if sid not in image_focuses:
+                image_focuses[sid] = parsed_scenes.get(sid, {}).get("image", "")
+
+        logger.info("Broadcast title: %s", broadcast_title)
+        return broadcast_title, image_focuses
