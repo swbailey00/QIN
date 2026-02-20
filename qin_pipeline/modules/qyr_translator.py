@@ -196,7 +196,7 @@ class QyrTranslator:
         model: str = DEFAULT_MODEL,
         lore_path: Optional[Path] = None,
         scrape_articles: bool = True,
-        max_article_chars: int = 3000,
+        max_article_chars: int = 1500,
     ):
         self.ollama_url = ollama_url.rstrip("/")
         self.model = model
@@ -204,7 +204,9 @@ class QyrTranslator:
         self.lore = self._load_lore(self.lore_path)
         # Scraping uses requests+BS4 as primary; HAS_NEWSPAPER only affects fallback
         self.scrape_articles = scrape_articles
-        self.max_article_chars = max_article_chars  # Increased to 3000 for richer LLM context
+        # 1500 chars per article keeps total Stage 1 input ~10K tokens,
+        # leaving ~22K of the 32K num_ctx budget for output generation.
+        self.max_article_chars = max_article_chars
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -456,8 +458,14 @@ CRITICAL RULES:
         return "\n".join(lines)
 
     def _call_ollama(self, system: str, user: str, temperature: float = 0.8,
-                     num_predict: int = 16000) -> str:
-        """Send a chat completion request to the local Ollama server."""
+                     num_predict: int = 16000, num_ctx: int = 32768) -> str:
+        """Send a chat completion request to the local Ollama server.
+
+        num_ctx controls the KV-cache / context window allocated by Ollama.
+        llama3.1's default is 8192 tokens, but our prompts + output can easily
+        exceed that — set to 32768 to give the model room to read the full
+        prompt AND generate long responses.  llama3.1 8B supports up to 128K.
+        """
         payload = {
             "model": self.model,
             "messages": [
@@ -468,10 +476,11 @@ CRITICAL RULES:
             "options": {
                 "temperature": temperature,
                 "num_predict": num_predict,
+                "num_ctx": num_ctx,
             },
         }
         url = f"{self.ollama_url}/api/chat"
-        logger.info("Calling Ollama at %s (model=%s)", url, self.model)
+        logger.info("Calling Ollama at %s (model=%s, num_ctx=%d)", url, self.model, num_ctx)
         resp = requests.post(url, json=payload, timeout=600)
         resp.raise_for_status()
         return resp.json()["message"]["content"]
