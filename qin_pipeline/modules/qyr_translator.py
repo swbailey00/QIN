@@ -583,7 +583,10 @@ CRITICAL FORMAT RULES:
 - The IMAGE: line comes AFTER all dialogue, on its own line, before ---
 - Do NOT write "Image:" anywhere inside the DIALOGUE block
 - Do NOT include the sign-off line in any scene except OUTRO
-- Do NOT write "Announcer:" or "Colour Commentator:" as speaker labels — write all text as Anchor-Unit 72's continuous narration
+- Do NOT write ANY speaker label (not "Anchor-Unit 72:", not "Announcer:", not "Colour Commentator:", not "Correspondent:") — write all text as continuous narration with no speaker tags
+- Do NOT write a bare section header (not "POLITICS", not "US_NEWS", not "WAR_SPORTS", not "GLOBAL") on its own line inside the DIALOGUE block
+- Do NOT write real-world country or person names in parentheses after Qyr designations — use the Qyr name only, never "(Israel)", "(Russia)", "(Trump)", etc.
+- The TITLE: line must NOT be empty — write a real Qyr-translated title, not a blank line
 - Start immediately with SCENE: — no preamble"""
 
     # Keep old name as alias so legacy translate() still works
@@ -755,12 +758,37 @@ Close with the sign-off line verbatim.""",
         logger.warning("Parser missed scene_id %s in output, attempting direct extraction", scene_id)
         # Strip the SCENE: header line and return everything as dialogue
         dialogue = re.sub(r'^SCENE:\s*\S+\s*\n?', '', raw, flags=re.IGNORECASE).strip()
-        title_match = re.search(r'^TITLE:\s*(.+)$', dialogue, re.MULTILINE | re.IGNORECASE)
-        title = title_match.group(1).strip() if title_match else f"Entropy Dispatch: {scene_id}"
+        # Extract title — use first non-empty TITLE: line.
+        # Use [ \t]* not \s* to avoid consuming the newline and slurping the next line.
+        title = f"Entropy Dispatch: {scene_id}"
+        for tm in re.finditer(r'^TITLE:[ \t]*(.*)$', dialogue, re.MULTILINE | re.IGNORECASE):
+            candidate = tm.group(1).strip().strip('"\'')
+            if candidate:
+                title = candidate
+                break
         dialogue = re.sub(r'^TITLE:.*$\n?', '', dialogue, flags=re.MULTILINE | re.IGNORECASE)
         dialogue = re.sub(r'^DIALOGUE:\s*\n?', '', dialogue, flags=re.MULTILINE | re.IGNORECASE)
         dialogue = re.sub(r'^SELECTED:\s*\[?\d+\]?[^\n]*\n?', '', dialogue,
                           flags=re.MULTILINE | re.IGNORECASE)
+        # Strip speaker labels
+        dialogue = re.sub(
+            r'^(?:Anchor[-\s]?Unit\s*72|Announcer|Colour\s+Commentator|Correspondent):\s*',
+            '', dialogue, flags=re.MULTILINE | re.IGNORECASE
+        )
+        # Strip bare section headers
+        dialogue = re.sub(
+            r'^(?:POLITICS|US_POLITICS|US_NEWS|GLOBAL|WAR_SPORTS|FLUFF|INTRO|OUTRO)\s*$\n?',
+            '', dialogue, flags=re.MULTILINE
+        )
+        # Strip parenthetical real-world names
+        dialogue = re.sub(
+            r'\s*\((?:Israel|Palestine|Gaza|Lebanon|Iran|Russia|Ukraine|China|USA?|UK'
+            r'|Germany|France|Italy|Poland|Turkey|Syria|Yemen|Iraq|Afghanistan'
+            r'|Saudi Arabia|Egypt|Libya|Sudan|Venezuela|Mexico|Brazil|India|Pakistan'
+            r'|North Korea|South Korea|Japan|Taiwan|Belarus|Serbia|Kosovo'
+            r'|United States|United Kingdom|European Union)\)',
+            '', dialogue, flags=re.IGNORECASE
+        )
         dialogue = re.sub(r'\nIMAGE:.*$', '', dialogue, flags=re.DOTALL | re.IGNORECASE).strip()
         image_match = re.search(r'^IMAGE:\s*(.+)$', raw, re.MULTILINE | re.IGNORECASE)
         image = image_match.group(1).strip() if image_match else ""
@@ -801,9 +829,16 @@ Close with the sign-off line verbatim.""",
 
             body = lines[1] if len(lines) > 1 else ""
 
-            # Extract TITLE
-            title_match = re.search(r'^TITLE:\s*(.+)$', body, re.MULTILINE | re.IGNORECASE)
-            title = title_match.group(1).strip() if title_match else f"Scene: {scene_id}"
+            # Extract TITLE — look for a non-empty TITLE: line first.
+            # The model sometimes writes "TITLE:" with no content, or puts SELECTED: before it.
+            # Use [ \t]* (not \s*) so we don't accidentally consume the newline and slurp
+            # the next line's content into the title match.
+            title = f"Scene: {scene_id}"  # default
+            for title_m in re.finditer(r'^TITLE:[ \t]*(.*)$', body, re.MULTILINE | re.IGNORECASE):
+                candidate = title_m.group(1).strip().strip('"\'')
+                if candidate:  # skip blank TITLE: lines
+                    title = candidate
+                    break
 
             # Extract DIALOGUE block: from DIALOGUE: to the LAST IMAGE: or --- marker.
             # We use the last occurrence so that any mid-dialogue "Image:" lines the model
@@ -829,7 +864,10 @@ Close with the sign-off line verbatim.""",
             else:
                 dialogue = body.strip()
 
-            # Clean up artefacts that should never appear in spoken dialogue:
+            # ── Dialogue cleanup: strip artefacts that must never be spoken ──
+            # 0. Any TITLE: lines that leaked into the dialogue block (e.g. blank TITLE:)
+            dialogue = re.sub(r'^TITLE:[ \t]*[^\n]*\n?', '', dialogue,
+                              flags=re.MULTILINE | re.IGNORECASE)
             # 1. SELECTED: commitment lines (anywhere in the block)
             dialogue = re.sub(r'^SELECTED:\s*\[?\d+\]?[^\n]*\n?', '', dialogue,
                               flags=re.MULTILINE | re.IGNORECASE)
@@ -841,9 +879,30 @@ Close with the sign-off line verbatim.""",
                 r'\n?This has been your Entropy Stream\.?[^\n]*', '',
                 dialogue, flags=re.IGNORECASE
             )
-            # 4. "Announcer:" / "Colour Commentator:" speaker labels — keep content, strip label
-            dialogue = re.sub(r'^(?:Announcer|Colour Commentator):\s*', '', dialogue,
-                              flags=re.MULTILINE | re.IGNORECASE)
+            # 4. Speaker labels — strip the label, keep the content that follows
+            #    Covers: "Anchor-Unit 72:", "Announcer:", "Colour Commentator:",
+            #            "Anchor Unit 72:", "Correspondent:" etc.
+            dialogue = re.sub(
+                r'^(?:Anchor[-\s]?Unit\s*72|Announcer|Colour\s+Commentator|Correspondent):\s*',
+                '', dialogue, flags=re.MULTILINE | re.IGNORECASE
+            )
+            # 5. Bare section headers the model sometimes writes on their own line
+            #    e.g. "POLITICS", "US_NEWS", "GLOBAL", "WAR_SPORTS", "FLUFF"
+            dialogue = re.sub(
+                r'^(?:POLITICS|US_POLITICS|US_NEWS|GLOBAL|WAR_SPORTS|FLUFF|INTRO|OUTRO)\s*$\n?',
+                '', dialogue, flags=re.MULTILINE
+            )
+            # 6. Parenthetical real-world names after Qyr sector designations
+            #    e.g. "Sector 7G-Gamma (Israel)" → "Sector 7G-Gamma"
+            #    Also catches standalone parenthetical country/nation names
+            dialogue = re.sub(
+                r'\s*\((?:Israel|Palestine|Gaza|Lebanon|Iran|Russia|Ukraine|China|USA?|UK'
+                r'|Germany|France|Italy|Poland|Turkey|Syria|Yemen|Iraq|Afghanistan'
+                r'|Saudi Arabia|Egypt|Libya|Sudan|Venezuela|Mexico|Brazil|India|Pakistan'
+                r'|North Korea|South Korea|Japan|Taiwan|Belarus|Serbia|Kosovo'
+                r'|United States|United Kingdom|European Union)\)',
+                '', dialogue, flags=re.IGNORECASE
+            )
             dialogue = dialogue.strip()
 
             # Extract IMAGE — use the LAST IMAGE: line in the block so that any stray
