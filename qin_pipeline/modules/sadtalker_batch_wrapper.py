@@ -112,55 +112,60 @@ for idx, scene in enumerate(scenes, 1):
             print(f"[SadTalker] ERROR: {msg}", flush=True)
             results.append({"scene_id": scene_id, "success": False,
                             "error": msg, "mp4": None, "duration": 0.0})
-            continue
+            # No continue here — fall through to the finally block for VRAM flush,
+            # then skip to next scene via the flag below.
+            _scene_done = True
+        else:
+            _scene_done = False
 
-        # Step 2 — Audio → motion coefficients
-        batch = get_data(
-            first_coeff_path, audio_path, device,
-            ref_eyeblink_coeff_path=None, still=still_mode
-        )
-        coeff_path = audio_to_coeff.generate(batch, result_dir, 0, None)
+        if not _scene_done:
+            # Step 2 — Audio → motion coefficients
+            batch = get_data(
+                first_coeff_path, audio_path, device,
+                ref_eyeblink_coeff_path=None, still=still_mode
+            )
+            coeff_path = audio_to_coeff.generate(batch, result_dir, 0, None)
 
-        # Step 3 — Render talking-head video
-        data = get_facerender_data(
-            coeff_path, crop_pic_path, first_coeff_path, audio_path,
-            batch_size=2,
-            input_yaw_list=None,
-            input_pitch_list=None,
-            input_roll_list=None,
-            expression_scale=1.0,
-            still_mode=still_mode,
-            preprocess=preprocess,
-            size=size,
-        )
+            # Step 3 — Render talking-head video
+            data = get_facerender_data(
+                coeff_path, crop_pic_path, first_coeff_path, audio_path,
+                batch_size=2,
+                input_yaw_list=None,
+                input_pitch_list=None,
+                input_roll_list=None,
+                expression_scale=1.0,
+                still_mode=still_mode,
+                preprocess=preprocess,
+                size=size,
+            )
 
-        # SadTalker animate_from_coeff.generate() writes files directly into
-        # save_dir — it does NOT create the directory itself, so we must.
-        save_dir = os.path.join(result_dir, strftime("%Y_%m_%d_%H.%M.%S"))
-        os.makedirs(save_dir, exist_ok=True)
+            # SadTalker animate_from_coeff.generate() writes files directly into
+            # save_dir — it does NOT create the directory itself, so we must.
+            save_dir = os.path.join(result_dir, strftime("%Y_%m_%d_%H.%M.%S"))
+            os.makedirs(save_dir, exist_ok=True)
 
-        result_file = animate_from_coeff.generate(
-            data, save_dir, source_image, crop_info,
-            enhancer=enhancer,
-            background_enhancer=None,
-            preprocess=preprocess,
-            img_size=size,
-        )
+            result_file = animate_from_coeff.generate(
+                data, save_dir, source_image, crop_info,
+                enhancer=enhancer,
+                background_enhancer=None,
+                preprocess=preprocess,
+                img_size=size,
+            )
 
-        final_mp4 = save_dir + ".mp4"
-        shutil.move(result_file, final_mp4)
+            final_mp4 = save_dir + ".mp4"
+            shutil.move(result_file, final_mp4)
 
-        if os.path.isdir(save_dir):
-            shutil.rmtree(save_dir)
+            if os.path.isdir(save_dir):
+                shutil.rmtree(save_dir)
 
-        elapsed = time.time() - t_scene
-        print(f"[SadTalker] {scene_id} done in {elapsed:.1f}s -> {os.path.basename(final_mp4)}", flush=True)
-        results.append({
-            "scene_id": scene_id,
-            "success": True,
-            "mp4": final_mp4,
-            "duration": elapsed,
-        })
+            elapsed = time.time() - t_scene
+            print(f"[SadTalker] {scene_id} done in {elapsed:.1f}s -> {os.path.basename(final_mp4)}", flush=True)
+            results.append({
+                "scene_id": scene_id,
+                "success": True,
+                "mp4": final_mp4,
+                "duration": elapsed,
+            })
 
     except Exception as exc:
         elapsed = time.time() - t_scene
@@ -172,6 +177,24 @@ for idx, scene in enumerate(scenes, 1):
             "duration": elapsed,
             "mp4": None,
         })
+
+    finally:
+        # ── VRAM flush between scenes ──────────────────────────────────────
+        # Release intermediate CUDA tensors from this scene before the next
+        # one starts. Without this, VRAM fragments accumulate across scenes
+        # and cause OOM on longer scenes (e.g. US_POLITICS at 462 words).
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()   # wait for all pending GPU ops to finish
+            torch.cuda.empty_cache()   # release cached-but-unused VRAM blocks
+            reserved_gb  = torch.cuda.memory_reserved()  / 1024 ** 3
+            allocated_gb = torch.cuda.memory_allocated() / 1024 ** 3
+            print(
+                f"[SadTalker] VRAM after {scene_id}: "
+                f"{reserved_gb:.2f} GB reserved, {allocated_gb:.2f} GB allocated",
+                flush=True,
+            )
 
 # ---------------------------------------------------------------------------
 # Print results JSON as last line — parsed by sadtalker_runner.py
