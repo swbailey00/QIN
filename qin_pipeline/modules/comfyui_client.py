@@ -71,8 +71,8 @@ class ComfyUIConfig:
     checkpoint: str = "dreamshaperXL_v21TurboDPMSDE.safetensors"
 
     # Generation parameters.
-    width: int = 1024
-    height: int = 1024      # Square for SDXL base training
+    width: int = 1344
+    height: int = 768       # 16:9 letterbox for OTS news graphic (SDXL native bucket)
     steps: int = 25         # Total steps for refiner workflow
     cfg_scale: float = 8.0
     sampler: str = "euler"

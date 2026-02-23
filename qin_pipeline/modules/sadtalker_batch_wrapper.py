@@ -55,7 +55,9 @@ checkpoint_dir = os.environ["ST_CHECKPOINT_DIR"]
 source_image   = os.environ["ST_SOURCE_IMAGE"]
 still_mode     = os.environ.get("ST_STILL", "1") == "1"
 preprocess     = os.environ.get("ST_PREPROCESS", "full")
-enhancer       = os.environ.get("ST_ENHANCER", "gfpgan")
+# Use `or None` so that an empty string or absent env var both become None.
+# None disables GFPGAN entirely — generate() returns *_full.mp4 directly.
+enhancer       = os.environ.get("ST_ENHANCER") or None
 size           = int(os.environ.get("ST_SIZE", "256"))
 scenes         = json.loads(os.environ["ST_SCENES_JSON"])
 
@@ -96,6 +98,16 @@ for idx, scene in enumerate(scenes, 1):
 
     print(f"[SadTalker] [{idx}/{len(scenes)}] {scene_id} ...", flush=True)
     t_scene = time.time()
+
+    # Diagnostic: log VRAM available before this scene starts
+    if torch.cuda.is_available():
+        _pre_reserved  = torch.cuda.memory_reserved()  / 1024 ** 3
+        _pre_allocated = torch.cuda.memory_allocated() / 1024 ** 3
+        print(
+            f"[SadTalker] VRAM before {scene_id}: "
+            f"{_pre_reserved:.2f} GB reserved, {_pre_allocated:.2f} GB allocated",
+            flush=True,
+        )
 
     try:
         # Step 1 — Preprocess: detect face, extract 3DMM coefficients from source image
@@ -153,10 +165,51 @@ for idx, scene in enumerate(scenes, 1):
             )
 
             final_mp4 = save_dir + ".mp4"
-            shutil.move(result_file, final_mp4)
+
+            # Robustly pick the best output file.
+            # With GFPGAN disabled and preprocess='full' (our config):
+            #   generate() returns: save_dir/*_full.mp4  (face paste-back, largest)
+            #   save_dir/temp_*.mp4 is deleted by generate() before returning
+            #   No *_enhanced.mp4 is ever created
+            # The fallback below is kept as defensive code in case generate()
+            # returns an unexpected path or None.
+            candidate = result_file
+            if (
+                not candidate
+                or not os.path.exists(candidate)
+                or os.path.getsize(candidate) < 1_000_000
+            ):
+                # SadTalker with GFPGAN writes several files:
+                #   save_dir/  — temp_*.mp4 (crop), Anchor72##*.mp4 (full) — small/medium
+                #   result_dir/ — *_full.mp4 (background paste-back) — LARGEST, real output
+                # Search both locations and pick the largest overall.
+                mp4s = []
+                for search_dir in (save_dir, result_dir):
+                    if os.path.isdir(search_dir):
+                        mp4s += [
+                            os.path.join(search_dir, f)
+                            for f in os.listdir(search_dir)
+                            if f.endswith(".mp4") and os.path.isfile(os.path.join(search_dir, f))
+                        ]
+                if mp4s:
+                    candidate = max(mp4s, key=os.path.getsize)
+                    print(
+                        f"[SadTalker] result_file fallback for {scene_id}: "
+                        f"using largest mp4 = {os.path.basename(candidate)} "
+                        f"({os.path.getsize(candidate) // 1024} KB)",
+                        flush=True,
+                    )
+
+            if candidate and os.path.exists(candidate):
+                shutil.move(candidate, final_mp4)
+            else:
+                raise RuntimeError(
+                    f"No valid MP4 found in {save_dir} "
+                    f"(result_file={result_file!r})"
+                )
 
             if os.path.isdir(save_dir):
-                shutil.rmtree(save_dir)
+                shutil.rmtree(save_dir, ignore_errors=True)
 
             elapsed = time.time() - t_scene
             print(f"[SadTalker] {scene_id} done in {elapsed:.1f}s -> {os.path.basename(final_mp4)}", flush=True)
@@ -182,17 +235,32 @@ for idx, scene in enumerate(scenes, 1):
         # ── VRAM flush between scenes ──────────────────────────────────────
         # Release intermediate CUDA tensors from this scene before the next
         # one starts. Without this, VRAM fragments accumulate across scenes
-        # and cause OOM on longer scenes (e.g. US_POLITICS at 462 words).
-        import gc
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()   # wait for all pending GPU ops to finish
-            torch.cuda.empty_cache()   # release cached-but-unused VRAM blocks
-            reserved_gb  = torch.cuda.memory_reserved()  / 1024 ** 3
-            allocated_gb = torch.cuda.memory_allocated() / 1024 ** 3
+        # and cause OOM on longer scenes.
+        #
+        # IMPORTANT: Wrap in try/except so that a CUDA error here (e.g. OOM
+        # raised by torch.cuda.synchronize() while GFPGAN is still running
+        # GPU ops in the background) does NOT propagate out of the finally
+        # block and kill the entire for-loop.  An unguarded exception in a
+        # finally block bypasses the scene-level except and terminates all
+        # remaining scenes.
+        try:
+            import gc
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()   # wait for all pending GPU ops to finish
+                torch.cuda.empty_cache()   # release cached-but-unused VRAM blocks
+                reserved_gb  = torch.cuda.memory_reserved()  / 1024 ** 3
+                allocated_gb = torch.cuda.memory_allocated() / 1024 ** 3
+                print(
+                    f"[SadTalker] VRAM after {scene_id}: "
+                    f"{reserved_gb:.2f} GB reserved, {allocated_gb:.2f} GB allocated",
+                    flush=True,
+                )
+        except Exception as flush_exc:
+            # Log the warning but do NOT re-raise — the loop must continue
+            # to process remaining scenes (e.g. FLUFF, OUTRO).
             print(
-                f"[SadTalker] VRAM after {scene_id}: "
-                f"{reserved_gb:.2f} GB reserved, {allocated_gb:.2f} GB allocated",
+                f"[SadTalker] VRAM flush warning after {scene_id}: {flush_exc}",
                 flush=True,
             )
 

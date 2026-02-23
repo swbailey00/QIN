@@ -32,15 +32,17 @@ ANCHOR_APPEARANCE = (
 )
 
 QUALITY_SUFFIX = (
-    "sharp clean lines, high detail, cel animation quality, "
-    "retro science fiction illustration"
+    "sharp clean lines, high detail, vintage science fiction illustration quality, "
+    "retro science fiction magazine art"
 )
 
 NEGATIVE_PROMPT = (
     "blurry, low quality, deformed, extra limbs, bad anatomy, "
     "watermark, cropped, out of frame, duplicate, "
-    "low resolution, jpeg artifacts, photorealistic, 3D render, "
-    "modern digital art, gritty, dark, horror"
+    "low resolution, jpeg artifacts, 3D render, "
+    "modern digital art, gritty, horror, "
+    "Jetsons cartoon, Hanna-Barbera cartoon, Saturday morning cartoon, chibi, "
+    "green tint on subject, green cast, green contamination on foreground"
 )
 
 # ---------------------------------------------------------------
@@ -48,47 +50,44 @@ NEGATIVE_PROMPT = (
 # ---------------------------------------------------------------
 CATEGORY_VISUAL_THEMES = {
     "INTRO": (
-        "retro sci-fi network title card, space station control room display, "
-        "alien glyphs on a clean geometric panel, Jetsons-style push-button console"
+        "QIN network broadcast title card, alien network emblem on dark control panel, "
+        "entropy dial gauges with glowing amber indicators, scrolling alien glyph ticker"
     ),
     "GLOBAL": (
-        "retro sci-fi holographic globe on a clean pedestal, "
-        "planet Earth with flat cel-shaded continents, blinking indicator lights, "
-        "Star Trek animated series planet map style"
+        "alien broadcast panel border with Qyr data readout sidebar, "
+        "blinking sector indicator lights, Qyr geographic overlay frame"
     ),
     "US_NEWS": (
-        "retro sci-fi regional map display panel, flat geometric continent shapes, "
-        "blinking location markers, Jetsons-style control room readout"
+        "alien broadcast regional dispatch panel border, "
+        "Qyr scanning readout frame with blinking location marker"
     ),
     "US_POLITICS": (
-        "retro sci-fi flowchart on a glowing wall panel, "
-        "clean geometric arrows and boxes, alien bureaucracy diagram, "
-        "Star Trek animated series computer display style"
+        "alien broadcast politics panel frame, Recursive Stupidity Index gauge in corner, "
+        "Qyr bureaucracy diagram overlay border"
     ),
     "WAR_SPORTS": (
-        "retro sci-fi tactical grid map, flat geometric unit tokens, "
-        "scoreboard display with alien numerals, "
-        "Star Trek animated series battle schematic style"
+        "alien sports broadcast scoreboard overlay border, "
+        "KINETIC SPORT MATCH STATS sidebar panel, faction color indicators"
     ),
     "FLUFF": (
-        "retro sci-fi specimen observation panel, "
-        "cute Jetsons-style illustrated creature in a round viewport, "
-        "clean pastel background with geometric border"
+        "alien specimen observation panel border, "
+        "Qyr scientific measurement gauges in corners, circular viewport frame"
+    ),
+    "LOCAL_OZARKS": (
+        "alien micro-sector field report panel border, "
+        "Qyr topographic survey overlay frame, blinking beacon indicators"
+    ),
+    "SPONSOR": (
+        "alien infomercial panel border, Paper Faith currency symbol indicator, "
+        "blinking SPONSORED TRANSMISSION indicator light"
     ),
     "OUTRO": (
-        "retro sci-fi broadcast sign-off screen, "
-        "alien network logo on a clean geometric panel, "
-        "Jetsons-style closing title card with stars"
+        "QIN broadcast sign-off panel, alien network logo, "
+        "blinking TRANSMISSION ENDED indicator, starfield through porthole"
     ),
     # Legacy scene IDs for backward compatibility
-    "STORY_1": (
-        "retro sci-fi information display panel, "
-        "clean cel-shaded geometric graphic, Star Trek animated series style"
-    ),
-    "STORY_2": (
-        "retro sci-fi information display panel, "
-        "clean cel-shaded geometric graphic, Star Trek animated series style"
-    ),
+    "STORY_1": "alien broadcast information panel border, Qyr data readout frame",
+    "STORY_2": "alien broadcast information panel border, Qyr data readout frame",
 }
 
 
@@ -114,10 +113,13 @@ class VisualEngineer:
         """
         Build the ONE Master Subject Plate prompt.
         This serves as the driving video for all segments.
+        Composed for 1344x768 (16:9) frame with anchor on the left side,
+        leaving the right side open for OTS graphic overlays in post.
         """
         positive = (
             f"medium close-up shot of {ANCHOR_APPEARANCE}, "
-            f"positioned on the LEFT side of frame (viewer's left), "
+            f"positioned on the LEFT side of the 16:9 widescreen frame, "
+            f"right side of frame is empty broadcast studio background, "
             f"direct eye contact with camera, all four eyes focused on viewer, "
             f"neutral authoritative expression, "
             f"bright solid green screen background (#00FF00 chroma key green), "
@@ -129,75 +131,124 @@ class VisualEngineer:
         return {
             "positive": positive,
             "negative": NEGATIVE_PROMPT,
-            "notes": "MASTER ANCHOR PLATE: Generate once per episode for character consistency."
+            "notes": "MASTER ANCHOR PLATE: 16:9 frame, anchor left, OTS zone right. Generate once per episode."
         }
+
+    @staticmethod
+    def _dialogue_excerpt(dialogue: str, max_chars: int = 250) -> str:
+        """Return a trimmed excerpt of dialogue at a sentence boundary."""
+        if not dialogue or len(dialogue) <= max_chars:
+            return dialogue.strip()
+        truncated = dialogue[:max_chars]
+        last_period = truncated.rfind(".")
+        return (truncated[:last_period + 1] if last_period > 50 else truncated).strip()
 
     def _graphic_prompt(self, scene: Scene) -> Dict[str, str]:
         """
         Build unique Graphic Plate prompts for news stories.
 
-        Uses image_focus field (story-specific content description) if available,
-        otherwise falls back to stage_direction for visual context.
-        Incorporates category-specific visual themes.
+        Story content is the PRIMARY visual subject — matching what the anchor
+        is actually telling is more important than style.
+
+        Priority order for story context:
+          1. image_focus (now story-specific, generated from actual dialogue)
+          2. anchor_dialogue excerpt (direct fallback — always story-relevant)
+          3. stage_direction / scene_title (last resort)
+
+        Art style is applied as a secondary modifier at reduced weight.
+        Composition is wide landscape (16:9 OTS format, 1344x768).
         """
-        # Get category-specific theme
+        # Get category-specific style theme (secondary modifier only)
         category_theme = CATEGORY_VISUAL_THEMES.get(scene.scene_id, "")
 
-        # V2: Prefer image_focus (LLM-generated story-specific visual description)
-        # Fall back to stage_direction for backward compatibility
-        if hasattr(scene, 'image_focus') and scene.image_focus:
-            story_context = scene.image_focus
-            logger.debug("Using image_focus for %s: %s", scene.scene_id, story_context[:80])
+        # Determine story context — what is the anchor actually talking about?
+        image_focus = getattr(scene, "image_focus", "") or ""
+        dialogue_excerpt = self._dialogue_excerpt(scene.anchor_dialogue or "")
+
+        if image_focus and len(image_focus) > 20:
+            # Primary: story-specific image_focus from the improved LLM call
+            story_context = image_focus
+            source = "image_focus"
+        elif dialogue_excerpt:
+            # Fallback: use the actual dialogue — always story-relevant
+            story_context = dialogue_excerpt
+            source = "anchor_dialogue"
         elif scene.stage_direction:
             story_context = scene.stage_direction
-            logger.debug("Falling back to stage_direction for %s", scene.scene_id)
+            source = "stage_direction"
         else:
             story_context = scene.scene_title
-            logger.debug("Using scene_title for %s", scene.scene_id)
+            source = "scene_title"
 
-        # Build the positive prompt with category theme integration
-        base_style = (
-            "1970s retro science fiction cel animation, "
-            "Star Trek The Animated Series art style, The Jetsons cartoon aesthetic, "
-            "flat cel shading, clean thick outlines, limited color palette, "
-            "muted pastels of teal and coral and cream and mustard yellow, "
-            "cheesy low-budget sci-fi charm, chunky geometric shapes, "
-            "fake alien control panels with blinking indicator lights, "
-            "round porthole windows, bubble helmets, retro-futurist design"
+        logger.debug(
+            "Graphic prompt for %s using %s: %s",
+            scene.scene_id, source, story_context[:80],
         )
 
+        # When image_focus is primary, add the first sentence of anchor_dialogue as a
+        # low-weight supplement so SDXL sees the actual story subject even if image_focus
+        # is slightly generic.
+        dialogue_supplement = ""
+        if source == "image_focus" and scene.anchor_dialogue:
+            first_sentence = scene.anchor_dialogue.split(".")[0].strip()
+            if len(first_sentence) > 20:
+                dialogue_supplement = f"(story: {first_sentence[:140]}:0.9). "
+
+        # Art style — Qyr visual identity from almanac, applied at moderate weight
+        base_style = (
+            "1970s retro science fiction illustration style, "
+            "vintage sci-fi magazine cover painting aesthetic, "
+            "NASA concept art retro-futurist design, "
+            "Qyr alien broadcast visual identity: deep purple amber gold cyan blue dark slate, "
+            "flat matte color fills, clean precise line illustration, "
+            "limited sophisticated color palette, "
+            "alien instrument panels with bioluminescent amber and cyan indicator lights, "
+            "geometric alien architecture, retro-futurist design language"
+        )
+
+        # Story content LEADS at highest weight — style and UI framing follow
         if category_theme:
             positive = (
-                f"(retro sci-fi cel animation graphic panel:1.4) showing: {story_context}. "
-                f"Category visual: {category_theme}. "
-                f"Art style: ({base_style}:1.3). "
-                f"The graphic is a (flat 2D animated illustration:1.3) that looks like a "
-                f"screen readout or display panel from a 1970s animated science fiction TV show. "
-                f"Composition: (perfectly centered, head-on flat view, no perspective distortion:1.5). "
-                f"Background: (solid flat chroma-key green #00FF00:1.5). "
-                f"No realistic humans or faces. Cartoon and illustrated only. "
+                f"({story_context}:1.5). "
+                f"{dialogue_supplement}"
+                f"QIN alien broadcast graphic plate. "
+                f"({base_style}:1.0). "
+                f"UI frame elements: {category_theme}. "
+                f"(matte flat illustration, clean precise artwork:1.1). "
+                f"Wide landscape 16:9 composition, "
+                f"deep space dark background with subtle alien control room ambient lighting. "
+                f"No realistic human faces. Illustrated style only. "
                 f"{QUALITY_SUFFIX}"
             )
         else:
             positive = (
-                f"(retro sci-fi cel animation graphic panel:1.4) showing: {story_context}. "
-                f"Art style: ({base_style}:1.3). "
-                f"The graphic is a (flat 2D animated illustration:1.3) that looks like a "
-                f"screen readout or display panel from a 1970s animated science fiction TV show. "
-                f"Composition: (perfectly centered, head-on flat view, no perspective distortion:1.5). "
-                f"Background: (solid flat chroma-key green #00FF00:1.5). "
-                f"No realistic humans or faces. Cartoon and illustrated only. "
+                f"({story_context}:1.5). "
+                f"{dialogue_supplement}"
+                f"QIN alien broadcast graphic plate. "
+                f"({base_style}:1.0). "
+                f"(matte flat illustration, clean precise artwork:1.1). "
+                f"Wide landscape 16:9 composition, "
+                f"deep space dark background with subtle alien control room ambient lighting. "
+                f"No realistic human faces. Illustrated style only. "
                 f"{QUALITY_SUFFIX}"
             )
 
         return {
             "positive": positive,
             "negative": (
-                f"{NEGATIVE_PROMPT}, realistic humans, realistic faces, perspective distortion, "
-                "cluttered background, modern design, photorealism, dark background, black background, "
-                "cinematic lighting, lens flare, bokeh"
+                "blurry, low quality, deformed, extra limbs, bad anatomy, "
+                "watermark, cropped, out of frame, duplicate, "
+                "low resolution, jpeg artifacts, 3D render, modern digital art, horror, "
+                "Jetsons cartoon, Saturday morning cartoon, Hanna-Barbera, chibi, flat vector, "
+                "green screen, neon green, bright green background, "
+                "green tint on subject, green cast on foreground, "
+                "perspective distortion, cluttered background, "
+                "cinematic lighting, lens flare, bokeh, photorealistic"
             ),
-            "notes": f"Retro sci-fi cel animation graphic panel for scene {scene.scene_id}."
+            "notes": (
+                f"16:9 QIN broadcast graphic for scene {scene.scene_id}. "
+                f"Story source: {source}."
+            ),
         }
 
     def generate_prompts_for_scene(self, scene: Scene) -> PromptPair:

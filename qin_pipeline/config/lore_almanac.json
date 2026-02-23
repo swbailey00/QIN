@@ -259,13 +259,15 @@
     "name": "The Entropy Stream",
     "network": "The Qyr Interstellar Network (QIN)",
     "frequency": "Daily",
-    "scene_count": 7,
+    "scene_count": 9,
     "scene_structure": [
       "INTRO - Anchor-Unit 72 opens the broadcast with entropy metrics",
       "GLOBAL - Global/international news (planetary-scale primate chaos)",
       "US_NEWS - Sector 7G-Alpha domestic affairs",
+      "LOCAL_OZARKS - Micro-Sector 7G-Alpha-Ozark sub-colony dispatch (Springfield MO / Ozark Mountain range)",
       "US_POLITICS - Recursive Stupidity dispatch from the central apparatus",
       "WAR_SPORTS - Kinetic Sport roundup (conflict and territorial disputes)",
+      "SPONSOR - Paid transmission from a human commercial entity (read under duress by Anchor-Unit 72)",
       "FLUFF - Lighter observations from the primate terrarium",
       "OUTRO - Anchor-Unit 72 signs off with entropy summary"
     ],
@@ -273,8 +275,10 @@
       "INTRO": "Cold open with entropy metrics and broadcast initialization",
       "GLOBAL": "Planetary-scale pattern analysis, international chaos mapping",
       "US_NEWS": "Sector 7G-Alpha regional dispatch, domestic disorder",
+      "LOCAL_OZARKS": "Micro-sector hyperlocal field report, Ozark Mountain Range primate sub-colony",
       "US_POLITICS": "Recursive Stupidity performance review, legislative futility",
       "WAR_SPORTS": "Kinetic Sport match updates, casualty statistics, strategic analysis",
+      "SPONSOR": "Contractually obligated commercial transmission; spoof of human advertising archetypes",
       "FLUFF": "Curiosities from the primate behavioral archive, lighter entropy",
       "OUTRO": "Entropy summary, sign-off, data archive confirmation"
     },
@@ -282,8 +286,10 @@
       "INTRO": "Authoritative, clinical, establishing entropy baseline",
       "GLOBAL": "Detached observation, planetary perspective",
       "US_NEWS": "Regional focus, systemic pattern recognition",
+      "LOCAL_OZARKS": "Bemused micro-regional curiosity, unexpectedly charmed by hyper-local entropy",
       "US_POLITICS": "Extra sardonic, recursive stupidity emphasis",
       "WAR_SPORTS": "Sports announcer energy applied to conflict, statistics-heavy",
+      "SPONSOR": "Reluctantly dutiful, barely disguised contempt for commercial enterprise",
       "FLUFF": "Bemused curiosity, slightly less clinical",
       "OUTRO": "Summative, resigned acceptance of entropy"
     }
@@ -295,5 +301,15 @@
     "pattern_recognition": "Highlight predictable primate behavior loops and iteration counts",
     "systemic_framing": "View events as system outputs, not individual choices",
     "detached_quantification": "Lead with data and statistics, not emotional narrative"
+  },
+
+  "visual_aesthetic": {
+    "style": "1970s retro science fiction illustration — NOT cartoon. Think vintage sci-fi magazine cover painting, NASA concept art, retro-futurist industrial design. NOT Jetsons. NOT Saturday morning cartoon.",
+    "color_palette": ["deep purple", "amber gold", "cyan blue", "dark slate black", "muted cream white"],
+    "palette_source": "Derived from Anchor-Unit 72's physical appearance: iridescent purple skin, amber eyes, cyan trim, matte-black uniform.",
+    "background": "Deep space or dark alien control room environment. NOT green screen. NOT white. Dark cosmic backdrop with subtle ambient Qyr technology lighting.",
+    "subject_philosophy": "Always show the ACTUAL real-world subject of the story (hockey players, flood, politician, protest crowd, etc.) as observed through the Qyr alien lens. The alien framing is secondary to the subject. If the anchor is talking about hockey, show hockey.",
+    "anti_references": ["Jetsons", "Hanna-Barbera", "Saturday morning cartoon", "bright pastel cartoon", "cheesy low-budget", "Star Trek animated series cartoon"],
+    "technology_aesthetic": "Alien instrument panels with bioluminescent gauges, organic-geometric hybrid architecture, amber and cyan indicator lights, dark geometric precision"
   }
 }

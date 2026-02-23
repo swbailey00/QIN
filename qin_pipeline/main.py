@@ -1,14 +1,15 @@
 """
 main.py — The QIN Pipeline Orchestrator (V2).
 
-Runs the full daily broadcast pipeline with 7-scene structure:
+Runs the full daily broadcast pipeline with 9-scene structure:
   1. Fetch categorized real-world news via RSS.
-  2. Translate them into a 7-scene Qyr Entropy Stream script via Ollama.
+  2. Translate them into a 9-scene Qyr Entropy Stream script via Ollama.
   3. Generate ComfyUI-ready visual prompts.
   4. (Optional) Generate per-scene images via local ComfyUI.
   5. Export per-scene TTS-optimized scripts for ChatterboxReader.
   6. (Optional) Synthesize per-scene audio via Coqui TTS.
   7. Write all artifacts into organized per-scene directories.
+  8. (Optional) Assemble final broadcast MP4 via FFmpeg.
 
 Usage:
     python main.py
@@ -16,12 +17,15 @@ Usage:
     python main.py --comfyui             # Generate images via ComfyUI
     python main.py --no-chatterbox       # Skip ChatterboxReader export
     python main.py --coqui-tts           # Also generate Coqui TTS audio
+    python main.py --sadtalker           # Generate talking-head videos
+    python main.py --sadtalker --no-assemble  # Sadtalker but skip final assembly
 
 Output Structure:
     outputs/YYYY-MM-DD/
     ├── broadcast_script.json
     ├── comfyui_prompts.json
     ├── metadata.json
+    ├── broadcast_final.mp4          ← assembled broadcast (Step 8)
     ├── scenes/
     │   ├── INTRO/
     │   │   ├── INTRO_graphic_plate.png
@@ -29,7 +33,10 @@ Output Structure:
     │   │   └── INTRO_audio.wav
     │   ├── GLOBAL/
     │   │   └── ...
-    │   └── ... (7 scene folders)
+    │   └── ... (9 scene folders)
+    ├── sadtalker/
+    │   ├── INTRO/INTRO_anchor.mp4
+    │   └── ... (9 scene MP4s + final/ flat copies)
     └── combined/
         └── full_broadcast_dialogue.txt
 """
@@ -43,18 +50,21 @@ import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 # ---------------------------------------------------------------------------
 # Pipeline modules
 # ---------------------------------------------------------------------------
 from modules.news_fetcher import NewsFetcher
 from modules.qyr_translator import QyrTranslator, BroadcastScript, Scene
+from modules.script_editor import ScriptEditor
 from modules.visual_engineer import VisualEngineer
 from modules.chatterbox_exporter import ChatterboxExporter, ChatterboxExportConfig
 from modules.comfyui_client import ComfyUIConfig
 from modules.comfyui_generator import ComfyUIGenerator
 from modules.visual_resizer import resize_scene_graphic
-from modules.sadtalker_runner import SadTalkerRunner, SadTalkerConfig
+from modules.sadtalker_runner import SadTalkerRunner, SadTalkerConfig, SadTalkerResult
+from modules.video_assembler import VideoAssembler
 
 logger = logging.getLogger("qin_pipeline")
 
@@ -65,6 +75,8 @@ DEFAULT_COMFYUI_URL = "http://127.0.0.1:8188"
 DEFAULT_CHATTERBOX_READER_PATH = Path(r"E:\AI\chatterboxreader")
 DEFAULT_VOICE_REF = Path(r"C:\Users\rescu\OneDrive\Documents\Sound recordings\my_narrator.wav")
 DEFAULT_SADTALKER_DIR = Path(r"E:\AI\sadtalker\SadTalker")
+DEFAULT_OPENING_SEQUENCE = PROJECT_ROOT / "Cinematic_Sci_Fi_News_Opening_Sequence.mp4"
+DEFAULT_CLOSING_SEQUENCE = PROJECT_ROOT / "QINClose.mp4"
 
 
 # ---------------------------------------------------------------------------
@@ -169,6 +181,7 @@ def run_pipeline(
     model: str = "llama3.1",
     ollama_url: str = "http://localhost:11434",
     max_items_per_category: int = 3,
+    skip_editor: bool = False,
     enable_chatterbox: bool = True,
     chatterbox_path: Path = DEFAULT_CHATTERBOX_PATH,
     enable_coqui: bool = False,
@@ -184,6 +197,9 @@ def run_pipeline(
     voice_ref: Path = DEFAULT_VOICE_REF,
     enable_sadtalker: bool = False,
     sadtalker_dir: Path = DEFAULT_SADTALKER_DIR,
+    enable_assemble: bool = True,
+    opening_sequence: Path = DEFAULT_OPENING_SEQUENCE,
+    closing_sequence: Optional[Path] = DEFAULT_CLOSING_SEQUENCE,
 ) -> Path:
     """
     Execute the full QIN daily broadcast pipeline.
@@ -217,7 +233,7 @@ def run_pipeline(
         logger.info("  %s: %d items", category, len(items))
 
     # ---- Step 2: Qyr Translation -----------------------------------------
-    logger.info("=== STEP 2: Qyr Translation Engine (7-Scene) ===")
+    logger.info("=== STEP 2: Qyr Translation Engine (9-Scene) ===")
     translator = QyrTranslator(ollama_url=ollama_url, model=model)
     script: BroadcastScript = translator.translate_categorized(categorized_news)
     logger.info("Broadcast title: %s", script.broadcast_title)
@@ -238,6 +254,27 @@ def run_pipeline(
             "sadtalker_mp4": None,
         }
 
+    # ---- Step 2b: Script Editor ------------------------------------------
+    if not skip_editor:
+        logger.info("=== STEP 2b: Script Editor (Quality Pass) ===")
+        editor = ScriptEditor(
+            ollama_url=ollama_url,
+            model=model,
+            lore=translator.lore,
+        )
+        script, edit_count = editor.edit_script(script)
+        if edit_count > 0:
+            # Overwrite saved script with the edited version
+            with open(script_path, "w", encoding="utf-8") as fh:
+                json.dump(script.to_dict(), fh, indent=2, ensure_ascii=False)
+            logger.info("Editor made %d change(s); script updated at %s", edit_count, script_path)
+            print(f"\n  [Editor] {edit_count} change(s) applied and saved.")
+        else:
+            logger.info("Editor: no changes needed.")
+            print("\n  [Editor] Script passed quality check — no changes.")
+    else:
+        logger.info("=== STEP 2b: Script Editor (SKIPPED) ===")
+
     # ---- Step 3: Visual Prompts ------------------------------------------
     logger.info("=== STEP 3: Visual Engineering ===")
     engineer = VisualEngineer()
@@ -253,8 +290,8 @@ def run_pipeline(
         comfyui_config = ComfyUIConfig(
             api_url=comfyui_url,
             use_refiner_workflow=use_refiner_workflow,
-            width=1024,
-            height=1024,  # Square for SDXL
+            width=1344,
+            height=768,   # 16:9 letterbox for OTS news graphic (SDXL native bucket)
             steps=25,
             cfg_scale=8.0,
         )
@@ -439,10 +476,38 @@ def run_pipeline(
             if not scene_wav_pairs:
                 print("\n  [SadTalker] No WAV files found — run with --chatterbox-tts first")
             else:
-                st_results = runner.run_all(
-                    scene_wav_pairs=scene_wav_pairs,
-                    output_dir=output_dir,
-                )
+                # Run each scene as its own subprocess so:
+                #   - Each gets fresh VRAM (no accumulation across 7 scenes)
+                #   - Each has an independent 60-min timeout (vs one 110-min ceiling)
+                #   - A slow scene doesn't eat the budget for remaining scenes
+                #   - Already-done scenes are skipped on reruns
+                runner.check_safetensors()
+                st_results = []
+                for scene_id, wav_path in scene_wav_pairs:
+                    # Skip scenes already completed (resilience on reruns / partial failures)
+                    canonical = output_dir / "sadtalker" / scene_id / f"{scene_id}_anchor.mp4"
+                    if canonical.exists() and canonical.stat().st_size > 1_000_000:
+                        print(f"  [SadTalker] {scene_id}: already done — skipping")
+                        st_results.append(SadTalkerResult(
+                            scene_id=scene_id,
+                            success=True,
+                            output_mp4=canonical,
+                            duration_seconds=0.0,
+                        ))
+                        continue
+                    result = runner.run_scene(
+                        scene_id=scene_id,
+                        audio_path=wav_path,
+                        output_dir=output_dir,
+                    )
+                    st_results.append(result)
+                    if result.success:
+                        print(
+                            f"  [SadTalker] {scene_id}: done in "
+                            f"{result.duration_seconds:.0f}s -> {result.output_mp4.name}"
+                        )
+                    else:
+                        print(f"  [SadTalker] {scene_id}: FAILED — {result.error}")
 
                 st_success = sum(1 for r in st_results if r.success)
                 print(f"\n  [SadTalker] {st_success}/{len(st_results)} anchor videos generated")
@@ -460,6 +525,22 @@ def run_pipeline(
                         shutil.copy2(str(st_result.output_mp4), str(dest))
 
                 print(f"  [SadTalker] Flat copies → {flat_dir}")
+
+                # ---- Step 8: Final Broadcast Assembly ----------------------------
+                if enable_assemble:
+                    logger.info("=== STEP 8: Final Broadcast Assembly (FFmpeg) ===")
+                    _backdrop = PROJECT_ROOT / "backdrop.png"
+                    assembler = VideoAssembler(
+                        opening_sequence=opening_sequence,
+                        closing_sequence=closing_sequence,
+                        output_dir=output_dir,
+                        backdrop_image=_backdrop if _backdrop.exists() else None,
+                    )
+                    final_mp4 = assembler.assemble()
+                    if final_mp4:
+                        scene_assets["_broadcast_final"] = str(final_mp4)
+                else:
+                    logger.info("=== STEP 8: Final Broadcast Assembly (SKIPPED — use --no-assemble to suppress) ===")
     else:
         logger.info("=== STEP 6b: SadTalker (SKIPPED — use --sadtalker) ===")
 
@@ -492,9 +573,19 @@ def run_pipeline(
         print(f"  Estimated duration: ~{chatterbox_stats['estimated_duration_minutes']} minutes")
     if comfyui_result:
         print(f"  Images generated: {comfyui_result['images_generated']}")
+    final_mp4 = output_dir / "broadcast_final.mp4"
+    if final_mp4.exists():
+        size_mb = final_mp4.stat().st_size / (1024 * 1024)
+        print(f"  Broadcast MP4:    {final_mp4.name} ({size_mb:.1f} MB)")
+    if comfyui_result:
+        print(f"  Images generated: {comfyui_result['images_generated']}")
     print(f"{'='*60}")
     print("\n  NEXT STEPS:")
-    print(f"    1. Scene assets in: {output_dir / 'scenes'}")
+    if final_mp4.exists():
+        print(f"    1. Final broadcast ready: {final_mp4}")
+    else:
+        print(f"    1. Scene assets in: {output_dir / 'scenes'}")
+        print("       Run with --sadtalker to generate videos, then assembly runs automatically.")
     if enable_chatterbox:
         print("    2. Load individual scene dialogues in ChatterboxReader")
     if enable_comfyui and comfyui_result and comfyui_result['images_generated'] > 0:
@@ -510,7 +601,7 @@ def run_pipeline(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="QIN Pipeline V2 — The Qyr Interstellar Network 7-scene broadcast generator."
+        description="QIN Pipeline V2 — The Qyr Interstellar Network 9-scene broadcast generator."
     )
     parser.add_argument(
         "--model",
@@ -581,11 +672,18 @@ def parse_args() -> argparse.Namespace:
         help="Coqui TTS model identifier (only used with --coqui-tts).",
     )
 
+    # Script editor options.
+    parser.add_argument(
+        "--skip-editor",
+        action="store_true",
+        help="Skip the post-translation script editor (quality pass).",
+    )
+
     # Visual resize options.
     parser.add_argument(
         "--resize-visuals",
         action="store_true",
-        help="Letterbox ComfyUI 1024x1024 images to 1280x720 HD (16:9).",
+        help="Scale ComfyUI 1344x768 images to 1280x720 HD (16:9).",
     )
 
     # ChatterboxReader TTS generation options.
@@ -620,6 +718,56 @@ def parse_args() -> argparse.Namespace:
         help=f"Path to SadTalker installation (default: {DEFAULT_SADTALKER_DIR}).",
     )
 
+    # Final broadcast assembly options.
+    parser.add_argument(
+        "--no-assemble",
+        action="store_true",
+        help=(
+            "Skip final broadcast assembly (FFmpeg concatenation). "
+            "Assembly normally runs automatically after SadTalker."
+        ),
+    )
+    parser.add_argument(
+        "--opening-sequence",
+        type=Path,
+        default=DEFAULT_OPENING_SEQUENCE,
+        help=(
+            f"Path to the broadcast opening sequence MP4 "
+            f"(default: {DEFAULT_OPENING_SEQUENCE})."
+        ),
+    )
+    parser.add_argument(
+        "--closing-sequence",
+        type=Path,
+        default=DEFAULT_CLOSING_SEQUENCE,
+        help=(
+            f"Path to the broadcast closing sequence MP4 appended after all scenes "
+            f"(default: {DEFAULT_CLOSING_SEQUENCE}). "
+            f"Pass an empty string to disable."
+        ),
+    )
+
+    # Assemble-only mode — skip the full pipeline, just composite + assemble.
+    parser.add_argument(
+        "--assemble-only",
+        action="store_true",
+        help=(
+            "Skip the full pipeline and run ONLY OTS graphic-plate compositing + "
+            "final broadcast assembly on an existing output directory. "
+            "Requires --output-dir."
+        ),
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Path to an existing pipeline output directory to (re-)assemble. "
+            "Required with --assemble-only. "
+            "Example: outputs/2026-02-22"
+        ),
+    )
+
     parser.add_argument(
         "--verbose", "-v",
         action="store_true",
@@ -637,6 +785,40 @@ def main() -> None:
         datefmt="%H:%M:%S",
     )
 
+    # ------------------------------------------------------------------
+    # Assemble-only mode: skip full pipeline, just composite + concat.
+    # ------------------------------------------------------------------
+    if args.assemble_only:
+        if not args.output_dir:
+            print(
+                "ERROR: --assemble-only requires --output-dir.\n"
+                "  Example: python main.py --assemble-only --output-dir outputs/2026-02-22"
+            )
+            sys.exit(1)
+
+        output_dir = args.output_dir.resolve()
+        if not output_dir.exists():
+            print(f"ERROR: Output directory not found: {output_dir}")
+            sys.exit(1)
+
+        print(f"\n  [Assemble-Only] Target: {output_dir}")
+        _backdrop = PROJECT_ROOT / "backdrop.png"
+        assembler = VideoAssembler(
+            opening_sequence=args.opening_sequence,
+            closing_sequence=args.closing_sequence or None,
+            output_dir=output_dir,
+            backdrop_image=_backdrop if _backdrop.exists() else None,
+        )
+        final_mp4 = assembler.assemble()
+        if final_mp4 and final_mp4.exists():
+            size_mb = final_mp4.stat().st_size / (1024 * 1024)
+            print(f"\n  [Assemble-Only] ✓ {final_mp4.name} ({size_mb:.1f} MB)")
+            print(f"  [Assemble-Only]   {final_mp4}")
+        else:
+            print("\n  [Assemble-Only] Assembly did not produce a final MP4 — check logs above.")
+            sys.exit(1)
+        return
+
     # Determine plate generation flags.
     generate_subject = True
     generate_graphic = True
@@ -649,6 +831,7 @@ def main() -> None:
         model=args.model,
         ollama_url=args.ollama_url,
         max_items_per_category=args.items_per_category,
+        skip_editor=args.skip_editor,
         enable_chatterbox=not args.no_chatterbox,
         chatterbox_path=args.chatterbox_path,
         enable_coqui=args.coqui_tts,
@@ -664,6 +847,9 @@ def main() -> None:
         voice_ref=args.voice_ref,
         enable_sadtalker=args.sadtalker,
         sadtalker_dir=args.sadtalker_dir,
+        enable_assemble=not args.no_assemble,
+        opening_sequence=args.opening_sequence,
+        closing_sequence=args.closing_sequence or None,
     )
 
 

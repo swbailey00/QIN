@@ -1,8 +1,11 @@
 """
-visual_resizer.py — Letterbox images to 1280x720 HD (16:9).
+visual_resizer.py — Scale/confirm images to 1344x768 (16:9 OTS format).
 
-Converts ComfyUI 1024x1024 square output to broadcast HD format
-by scaling to fit within 1280x720, then padding with black bars.
+Confirms ComfyUI 1344x768 output is at the correct size and scales if needed.
+Replaces the old 1024x1024 → 1280x720 letterbox step.
+
+1344x768 is the SDXL native near-16:9 bucket used for over-the-shoulder
+news graphic plates in the QIN broadcast pipeline.
 
 Used by the QIN pipeline as Step 4b after ComfyUI generation.
 """
@@ -17,8 +20,8 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)
 
-TARGET_W = 1280
-TARGET_H = 720
+TARGET_W = 1344
+TARGET_H = 768
 TARGET_SIZE = (TARGET_W, TARGET_H)
 PAD_COLOR = (0, 0, 0)
 
@@ -30,13 +33,14 @@ def letterbox_image(
     pad_color: Tuple[int, int, int] = PAD_COLOR,
 ) -> Path:
     """
-    Letterbox an image to target_size without distortion.
+    Scale an image to target_size without distortion.
 
     Scales source to fit within target_size (preserving aspect ratio),
-    then pastes centered on a black canvas of target_size.
+    then pastes centered on a canvas of target_size.
+    When source is already 1344x768, this is a no-op (fast copy).
 
     Args:
-        source_path: Input image path (e.g. 1024x1024 PNG).
+        source_path: Input image path (e.g. 1344x768 PNG).
         dest_path: Output path. If None, overwrites source_path in place.
         target_size: (width, height) of output canvas.
         pad_color: RGB tuple for letterbox bar fill.

@@ -40,16 +40,23 @@ DEFAULT_CHECKPOINT_DIR = DEFAULT_SADTALKER_DIR / "checkpoints"
 BATCH_WRAPPER = Path(__file__).resolve().parent / "sadtalker_batch_wrapper.py"
 
 # Timeout budget:
-#   5 min for cold model loading (~3.3 GB weights from disk to VRAM)
-#   10 min per scene (generous; prior runs show ~3 min/scene)
-BATCH_OVERHEAD_SECONDS = 300
-PER_SCENE_TIMEOUT_SECONDS = 600
+#   Per-scene subprocess: ~30s model load (safetensors) + render time
+#   Observed worst case: US_NEWS took 32.6 min — set to 60 min for 2x headroom.
+#   Each scene runs as its own subprocess with this independent timeout;
+#   a slow scene no longer eats the budget for remaining scenes.
+BATCH_OVERHEAD_SECONDS = 300          # kept for run_all() fallback only
+PER_SCENE_TIMEOUT_SECONDS = 3600      # 60 min — 2x worst observed (32.6 min)
 
-# Newscast anchor: still pose, full-image preprocess, GFPGAN face enhancement
+# Newscast anchor: still pose, full-image preprocess, no GFPGAN enhancer.
+# GFPGAN is intentionally disabled: it re-loads ~700 MB of model weights from
+# disk on EVERY scene.  By scene 4, VRAM is fragmented enough that GFPGAN
+# takes 10+ min per scene (vs <2 min when VRAM is fresh), consuming the entire
+# timeout budget before FLUFF and OUTRO can run.  The _full.mp4 produced by
+# preprocess='full' is already the pasted-back high-quality output; GFPGAN adds
+# face super-resolution that is imperceptible at the 256px render size.
 DEFAULT_FLAGS = [
     "--still",
     "--preprocess", "full",
-    "--enhancer", "gfpgan",
     "--size", "256",
 ]
 
@@ -368,12 +375,32 @@ class SadTalkerRunner:
     def _collect_one(
         self, scene_id: str, result_dir: Path, duration: float
     ) -> SadTalkerResult:
-        """Glob result_dir for the newest .mp4 and rename to canonical name."""
-        mp4_files = sorted(
-            result_dir.glob("*.mp4"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        ) if result_dir.exists() else []
+        """Glob result_dir for the newest .mp4 and rename to canonical name.
+
+        Checks direct children first (normal case where batch_wrapper moved
+        the file to result_dir/{timestamp}.mp4).  Falls back to searching
+        subdirectories sorted by size (largest = best) to recover from a
+        crash-during-move scenario where the MP4 is still inside the
+        timestamped save_dir subdir.
+        """
+        mp4_files = []
+        if result_dir.exists():
+            # Normal case: batch_wrapper moved the final mp4 to result_dir level
+            mp4_files = sorted(
+                result_dir.glob("*.mp4"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if not mp4_files:
+                # Crash-recovery: mp4 is still inside a timestamped subdir
+                all_mp4s = list(result_dir.rglob("*.mp4"))
+                # Pick the largest (most complete) mp4 found anywhere below result_dir
+                mp4_files = sorted(all_mp4s, key=lambda p: p.stat().st_size, reverse=True)
+                if mp4_files:
+                    logger.info(
+                        "Recovered MP4 for %s from subdir: %s",
+                        scene_id, mp4_files[0],
+                    )
 
         if not mp4_files:
             logger.warning("No MP4 found for scene %s in %s", scene_id, result_dir)

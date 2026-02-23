@@ -660,10 +660,48 @@ Include at least 1 Broadcast Metric (Chortle Coefficient preferred — usually h
 End with Anchor-Unit 72 quietly admitting they look forward to this segment every
 cycle, which is deeply undignified and they are fully aware of it.""",
 
+        "LOCAL_OZARKS": """SCENE TO WRITE: LOCAL_OZARKS (MINIMUM 120 WORDS)
+This is the Micro-Sector 7G-Alpha-Ozark dispatch: hyperlocal primate activity within
+the Ozark Mountain Range sub-colony (Springfield MO, Branson, Joplin, and surrounding area).
+
+Name specific towns, roads, local institutions, and individuals (real names, then Qyr-translate).
+Frame local events with the same clinical detachment as galactic news — a county commission
+meeting carries the same cosmic irrelevance as a Senate vote; a high school football playoff
+generates the same entropy as a planetary-scale conflict.
+Note what the Qyr find unexpectedly charming about micro-regional primate behavior:
+their fierce attachment to geographic identity, their astonishing speed at arguing about
+zoning ordinances, their inexplicable devotion to local sporting teams.
+If Branson is involved, apply MAXIMUM bemused fascination — the Qyr have designated it a
+"Voluntary Entertainment Containment Zone" and monitor it with particular scientific interest.
+Include at least 1 Broadcast Metric. End with a Qyr note that micro-sector monitoring
+continues to yield disproportionate entropy density per square kilometre.""",
+
+        "SPONSOR": """SCENE TO WRITE: SPONSOR (80-120 WORDS)
+Anchor-Unit 72 is contractually obligated to deliver a sponsored message this cycle.
+They do so with barely concealed contempt and the clinical fascination of a xenobiologist
+studying a species that trades shiny objects for survival resources.
+
+Pick ONE of the following human commercial archetypes to spoof (vary across broadcasts):
+- Land ownership schemes: buy one square foot of a moon or asteroid, become a certified "Sector Lord"
+- Subscription coffee with aggressive death/military branding (Death Wish, Black Rifle, etc.)
+- VPN services ("protect your biological data transmissions from the 47 civilisations already monitoring you")
+- "Nootropic" supplements promising cognitive enhancement to organic neural processors
+- Online learning platforms promising complete skill mastery in 15 minutes per day
+- Mattress companies with suspiciously evangelical customer testimonials and 100-night guarantees
+- Meal kit delivery services that solve a problem primates created by forgetting how to cook
+- Wealth-building apps that facilitate speculative Paper Faith redistribution among primates
+
+Write as a genuine ad read that Anchor-Unit 72 delivers dutifully but clearly does not endorse. Include:
+- The product name (invent a plausible-sounding human brand, e.g. "LunarClaim," "VaultShield VPN")
+- The product "benefit" reframed in Qyr terminology
+- A Qyr Suggestibility Index rating (0-100%) for how effectively this ad separates primates from Paper Faith
+- One dry editorial aside from Anchor-Unit 72 before returning to the broadcast
+- End with exactly: "This has been a paid transmission. The Qyr Interstellar Network assumes no responsibility for primate purchasing decisions." """,
+
         "INTRO": """SCENE TO WRITE: INTRO (4-6 sentences)
 Open with today's entropy baseline reading AND the day's overall Chortle Coefficient.
-Tease each of the 5 stories (GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF) by their
-Qyr-translated title — like a sports pre-show hype reel.
+Tease each of the 6 stories (GLOBAL, US_NEWS, LOCAL_OZARKS, US_POLITICS, WAR_SPORTS, FLUFF)
+by their Qyr-translated title — like a sports pre-show hype reel.
 Include one betting line for the day's most dramatic story.
 Use a catchphrase. End with exactly: "Transmission initiating." """,
 
@@ -687,12 +725,12 @@ Close with the sign-off line verbatim.""",
         instructions = self._SCENE_INSTRUCTIONS.get(scene_id, f"Write scene: {scene_id}")
         lines = [instructions, ""]
 
-        if scene_id in ("INTRO", "OUTRO"):
-            # These scenes summarise the other 5 — give them the titles
-            if scene_titles:
-                lines.append("TODAY'S FIVE STORIES (use these as your teasers):")
+        if scene_id in ("INTRO", "OUTRO", "SPONSOR"):
+            # INTRO/OUTRO summarise the story scenes; SPONSOR is synthetic with no news input
+            if scene_titles and scene_id in ("INTRO", "OUTRO"):
+                lines.append("TODAY'S SIX STORIES (use these as your teasers):")
                 for sid, title in scene_titles.items():
-                    if sid not in ("INTRO", "OUTRO"):
+                    if sid not in ("INTRO", "OUTRO", "SPONSOR"):
                         lines.append(f"  • {sid}: {title}")
             lines.append("")
             lines.append("Write ONLY this scene. Start immediately with SCENE: " + scene_id)
@@ -713,7 +751,7 @@ Close with the sign-off line verbatim.""",
                     lines.append(f"    SUMMARY: {item.summary[:500]}")
                 lines.append("")
 
-            min_words = {"GLOBAL": 150, "US_NEWS": 150,
+            min_words = {"GLOBAL": 150, "US_NEWS": 150, "LOCAL_OZARKS": 120,
                          "US_POLITICS": 200, "WAR_SPORTS": 200, "FLUFF": 100}.get(scene_id, 150)
             lines.append("━━━ MANDATORY INSTRUCTIONS ━━━")
             lines.append(f"1. Pick EXACTLY ONE story from the {len(items)} item(s) above.")
@@ -809,7 +847,8 @@ Close with the sign-off line verbatim.""",
 
         Returns dict: { "INTRO": {"title": ..., "dialogue": ..., "image": ...}, ... }
         """
-        CANONICAL = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS", "WAR_SPORTS", "FLUFF", "OUTRO"]
+        CANONICAL = ["INTRO", "GLOBAL", "US_NEWS", "LOCAL_OZARKS",
+                     "US_POLITICS", "WAR_SPORTS", "SPONSOR", "FLUFF", "OUTRO"]
         scenes: Dict[str, Dict[str, str]] = {}
 
         # Split on scene markers
@@ -889,7 +928,7 @@ Close with the sign-off line verbatim.""",
             # 5. Bare section headers the model sometimes writes on their own line
             #    e.g. "POLITICS", "US_NEWS", "GLOBAL", "WAR_SPORTS", "FLUFF"
             dialogue = re.sub(
-                r'^(?:POLITICS|US_POLITICS|US_NEWS|GLOBAL|WAR_SPORTS|FLUFF|INTRO|OUTRO)\s*$\n?',
+                r'^(?:POLITICS|US_POLITICS|US_NEWS|LOCAL_OZARKS|GLOBAL|WAR_SPORTS|SPONSOR|FLUFF|INTRO|OUTRO)\s*$\n?',
                 '', dialogue, flags=re.MULTILINE
             )
             # 6. Parenthetical real-world names after Qyr sector designations
@@ -939,7 +978,8 @@ Close with the sign-off line verbatim.""",
         # Pre-parse Stage 1 output into scene blocks
         parsed = self._parse_prose_scenes(prose_script)
 
-        CANONICAL = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS", "WAR_SPORTS", "FLUFF", "OUTRO"]
+        CANONICAL = ["INTRO", "GLOBAL", "US_NEWS", "LOCAL_OZARKS",
+                     "US_POLITICS", "WAR_SPORTS", "SPONSOR", "FLUFF", "OUTRO"]
 
         # Build image_focus context hints from news headlines
         image_hints = {}
@@ -950,7 +990,7 @@ Close with the sign-off line verbatim.""",
         # If we successfully parsed scenes, build a pre-filled JSON template
         # where all dialogue is already injected — the model just needs to handle escaping
         # and write the image_focus fields.
-        if len(parsed) >= 5:
+        if len(parsed) >= 6:
             # Build the pre-filled scene list showing actual dialogue
             scene_lines = []
             for sid in CANONICAL:
@@ -968,8 +1008,9 @@ Close with the sign-off line verbatim.""",
                     f'  {{"scene_id": "{sid}", "scene_title": "{escaped_title}", '
                     f'"anchor_dialogue": "{escaped_dialogue}", '
                     f'"stage_direction": "Clinical alien broadcast aesthetic", '
-                    f'"image_focus": "[WRITE: retro sci-fi cel-animation graphic for {sid} — '
-                    f'topic: {escaped_hint[:120]}]"}}'
+                    f'"image_focus": "[WRITE: describe the EXACT real-world subject of this story '
+                    f'as shown in anchor_dialogue above — name who/what/where first, Qyr framing second. '
+                    f'Hint: {escaped_hint[:300]}]"}}'
                 )
 
             scenes_block = ",\n".join(scene_lines)
@@ -1006,8 +1047,8 @@ SCRIPT:
 NEWS TOPICS (for image_focus hints only):
 {news_summary}
 
-Return ONLY valid JSON with exactly 7 scenes in this order:
-INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
+Return ONLY valid JSON with exactly 9 scenes in this order:
+INTRO, GLOBAL, US_NEWS, LOCAL_OZARKS, US_POLITICS, WAR_SPORTS, SPONSOR, FLUFF, OUTRO
 
 {{
   "broadcast_title": "...",
@@ -1015,8 +1056,10 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
     {{"scene_id": "INTRO", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
     {{"scene_id": "GLOBAL", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
     {{"scene_id": "US_NEWS", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "LOCAL_OZARKS", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
     {{"scene_id": "US_POLITICS", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
     {{"scene_id": "WAR_SPORTS", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
+    {{"scene_id": "SPONSOR", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
     {{"scene_id": "FLUFF", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}},
     {{"scene_id": "OUTRO", "scene_title": "...", "anchor_dialogue": "...", "stage_direction": "...", "image_focus": "..."}}
   ]
@@ -1112,10 +1155,10 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         Translate a list of NewsItem objects into a full BroadcastScript.
 
         Raises ValueError if the LLM does not return parseable JSON or
-        if the response does not contain exactly 7 scenes.
+        if the response does not contain exactly 9 scenes.
         """
         if len(news_items) < 5:
-            raise ValueError("Need at least 5 news items for a 7-scene broadcast.")
+            raise ValueError("Need at least 5 news items for a 9-scene broadcast.")
 
         system_prompt = self._build_system_prompt()
         user_prompt = self._build_user_prompt(news_items)
@@ -1128,19 +1171,19 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         data = self._extract_json(raw_response)
 
         # Validate structure — with deduplication recovery.
-        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS",
-                                "WAR_SPORTS", "FLUFF", "OUTRO"]
+        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "LOCAL_OZARKS",
+                                "US_POLITICS", "WAR_SPORTS", "SPONSOR", "FLUFF", "OUTRO"]
         raw_scenes = data.get("scenes", [])
-        if len(raw_scenes) != 7:
-            logger.warning("Got %d scenes — filtering to canonical 7.", len(raw_scenes))
+        if len(raw_scenes) != 9:
+            logger.warning("Got %d scenes — filtering to canonical 9.", len(raw_scenes))
             seen = {}
             for s in raw_scenes:
                 sid = s.get("scene_id", "")
                 if sid in CANONICAL_SCENE_IDS and sid not in seen:
                     seen[sid] = s
             raw_scenes = [seen[sid] for sid in CANONICAL_SCENE_IDS if sid in seen]
-        if len(raw_scenes) != 7:
-            raise ValueError(f"Expected 7 scenes, got {len(raw_scenes)} after recovery.")
+        if len(raw_scenes) != 9:
+            raise ValueError(f"Expected 9 scenes, got {len(raw_scenes)} after recovery.")
 
         scenes = [
             Scene(
@@ -1182,9 +1225,9 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         Returns:
             BroadcastScript with 7 scenes.
         """
-        STORY_SCENES = ["GLOBAL", "US_NEWS", "US_POLITICS", "WAR_SPORTS", "FLUFF"]
-        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "US_POLITICS",
-                                "WAR_SPORTS", "FLUFF", "OUTRO"]
+        STORY_SCENES = ["GLOBAL", "US_NEWS", "LOCAL_OZARKS", "US_POLITICS", "WAR_SPORTS", "FLUFF"]
+        CANONICAL_SCENE_IDS = ["INTRO", "GLOBAL", "US_NEWS", "LOCAL_OZARKS",
+                                "US_POLITICS", "WAR_SPORTS", "SPONSOR", "FLUFF", "OUTRO"]
 
         total_items = sum(len(items) for items in categorized_news.values())
         if total_items < 5:
@@ -1193,8 +1236,8 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         parsed_scenes: Dict[str, Dict[str, str]] = {}
         total_words = 0
 
-        # --- Stage 1a-1e: Generate the 5 story scenes ---
-        print("  [Qyr] Generating 7 scenes (1 focused LLM call each)...")
+        # --- Stage 1a-1f: Generate the 6 story scenes ---
+        print("  [Qyr] Generating 9 scenes (1 focused LLM call each)...")
         for scene_num, scene_id in enumerate(STORY_SCENES, 1):
             items = categorized_news.get(scene_id, [])
             if not items:
@@ -1208,7 +1251,7 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
                 }
                 continue
 
-            print(f"  [Qyr] Scene {scene_num}/7 — {scene_id}...")
+            print(f"  [Qyr] Scene {scene_num}/9 — {scene_id}...")
             scene_data = self._generate_scene(scene_id, items)
             parsed_scenes[scene_id] = scene_data
             words = len(scene_data.get("dialogue", "").split())
@@ -1216,22 +1259,28 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
             logger.info("Scene %s done: %d words, title: %s",
                         scene_id, words, scene_data.get("title", ""))
 
-        # --- Stage 1f: Generate INTRO using the 5 story titles ---
+        # --- Stage 1g: Generate INTRO using the 6 story titles ---
         scene_titles = {sid: parsed_scenes[sid].get("title", sid)
                         for sid in STORY_SCENES if sid in parsed_scenes}
-        print("  [Qyr] Scene 6/7 — INTRO...")
+        print("  [Qyr] Scene 7/9 — INTRO...")
         intro_data = self._generate_scene("INTRO", [], scene_titles=scene_titles)
         parsed_scenes["INTRO"] = intro_data
         total_words += len(intro_data.get("dialogue", "").split())
 
-        # --- Stage 1g: Generate OUTRO using the story titles ---
-        print("  [Qyr] Scene 7/7 — OUTRO...")
+        # --- Stage 1h: Generate OUTRO using the story titles ---
+        print("  [Qyr] Scene 8/9 — OUTRO...")
         outro_data = self._generate_scene("OUTRO", [], scene_titles=scene_titles)
         parsed_scenes["OUTRO"] = outro_data
         total_words += len(outro_data.get("dialogue", "").split())
 
-        print(f"  [Qyr] All 7 scenes generated — {total_words} total words.")
-        logger.info("All scenes generated: %d words across 7 scenes: %s",
+        # --- Stage 1i: Generate SPONSOR (pure LLM — no news input) ---
+        print("  [Qyr] Scene 9/9 — SPONSOR...")
+        sponsor_data = self._generate_scene("SPONSOR", [])
+        parsed_scenes["SPONSOR"] = sponsor_data
+        total_words += len(sponsor_data.get("dialogue", "").split())
+
+        print(f"  [Qyr] All 9 scenes generated — {total_words} total words.")
+        logger.info("All scenes generated: %d words across 9 scenes: %s",
                     total_words, list(parsed_scenes.keys()))
 
         # --- Stage 2: Generate broadcast_title + image_focus lines (tiny call) ---
@@ -1274,35 +1323,72 @@ INTRO, GLOBAL, US_NEWS, US_POLITICS, WAR_SPORTS, FLUFF, OUTRO
         Returns:
             (broadcast_title, {scene_id: image_focus_text})
         """
-        # Build a compact scene summary for context
-        scene_summary = "\n".join(
-            f"  {sid}: {parsed_scenes.get(sid, {}).get('title', sid)}"
-            for sid in canonical_ids
-        )
+        def _dialogue_excerpt(scene_id: str, max_chars: int = 450) -> str:
+            """Return a trimmed excerpt of the scene's dialogue at a sentence boundary."""
+            text = parsed_scenes.get(scene_id, {}).get("dialogue", "").strip()
+            if not text or len(text) <= max_chars:
+                return text
+            truncated = text[:max_chars]
+            last_period = truncated.rfind(".")
+            return (truncated[:last_period + 1] if last_period > 50 else truncated).strip()
+
+        # Story scenes get full dialogue so the LLM can reference specific names,
+        # places, and events. Structural scenes (INTRO, SPONSOR, OUTRO) stay short.
+        STORY_SCENES = {"GLOBAL", "US_NEWS", "LOCAL_OZARKS", "US_POLITICS", "WAR_SPORTS", "FLUFF"}
+        scene_context_lines = []
+        for sid in canonical_ids:
+            title = parsed_scenes.get(sid, {}).get("title", sid)
+            max_chars = 9999 if sid in STORY_SCENES else 300
+            excerpt = _dialogue_excerpt(sid, max_chars=max_chars)
+            if excerpt:
+                scene_context_lines.append(f"  {sid} [{title}]:\n    \"{excerpt}\"")
+            else:
+                scene_context_lines.append(f"  {sid}: {title}")
+        scene_context = "\n".join(scene_context_lines)
 
         system = (
-            "You are a creative director for the Qyr Interstellar Network. "
-            "Write in the Qyr voice: ancient, cynical, darkly humorous alien observers. "
+            "You are a visual director for the Qyr Interstellar Network. "
+            "Your ONLY job is to write image descriptions that show the ACTUAL, SPECIFIC subject "
+            "of each story as seen through the Qyr alien observational lens. "
+            "Read each scene's dialogue carefully — the specific people, places, events, and "
+            "objects named in the dialogue are what MUST appear in your image description. "
+            "Name the real-world subject as the FIRST words of your description. "
+            "Examples: 'U.S. soldiers patrolling a jungle', 'Donald Trump signing a document', "
+            "'flooded neighborhood streets', 'two NHL hockey teams on ice'. "
+            "FORBIDDEN: Do NOT start with or lead with: 'alien broadcast panel', 'Qyr data readout', "
+            "'sci-fi graphic', 'broadcast overlay', 'holographic display', 'transmission screen', "
+            "'interstellar broadcast', 'Qyr network'. These phrases are added automatically — "
+            "using them as the primary description produces a useless generic image. "
+            "Qyr alien framing may be added AFTER the real-world subject, not instead of it. "
+            "Art style (illustration, animation, color) is handled separately — do NOT mention it. "
             "Output ONLY the requested lines. No preamble, no explanation, no JSON."
         )
 
-        user = f"""Today's broadcast covers these 7 scenes:
-{scene_summary}
+        user = f"""Today's broadcast covers these 9 scenes. Read each dialogue carefully before writing image descriptions:
+
+{scene_context}
 
 Write the following — each on its own line, in order:
 
-LINE 1: TITLE: [A darkly witty entropy-themed broadcast title for today's full show]
-LINE 2: IMG_INTRO: [Retro sci-fi cel-animation panel: QIN logo with entropy dial, story teasers scrolling]
-LINE 3: IMG_GLOBAL: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('GLOBAL', {}).get('title', 'global story')}]
-LINE 4: IMG_US_NEWS: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('US_NEWS', {}).get('title', 'US news story')}]
-LINE 5: IMG_US_POLITICS: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('US_POLITICS', {}).get('title', 'politics story')}]
-LINE 6: IMG_WAR_SPORTS: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('WAR_SPORTS', {}).get('title', 'conflict story')}]
-LINE 7: IMG_FLUFF: [Retro sci-fi cel-animation panel specific to: {parsed_scenes.get('FLUFF', {}).get('title', 'fluff story')}]
-LINE 8: IMG_OUTRO: [Retro sci-fi sign-off panel: QIN logo, blinking TRANSMISSION ENDED light, starfield]
+LINE 1:  TITLE: [A darkly witty entropy-themed broadcast title for today's full show]
+LINE 2:  IMG_INTRO: [QIN network logo with entropy dial gauges and alien glyph teasers of today's stories]
+LINE 3:  IMG_GLOBAL: [READ the GLOBAL dialogue above. Name the EXACT people, country, or event being reported. Start with the real-world subject (e.g. "Sudanese civilians fleeing el-Fasher" or "Israeli airstrikes over Gaza"). Add Qyr framing after. Two sentences max.]
+LINE 4:  IMG_US_NEWS: [READ the US_NEWS dialogue above. Name the specific American city, institution, person, or event. Start with the real-world subject. Qyr framing after. Two sentences max.]
+LINE 5:  IMG_LOCAL_OZARKS: [READ the LOCAL_OZARKS dialogue above. Name the specific Ozark location, person, or event. Start with the real-world subject. Qyr framing after. Two sentences max.]
+LINE 6:  IMG_US_POLITICS: [READ the US_POLITICS dialogue above. Name the specific politician, legislation, vote, or political event. Start with the real-world subject. Qyr framing after. Two sentences max.]
+LINE 7:  IMG_WAR_SPORTS: [READ the WAR_SPORTS dialogue above. Name the specific conflict zone/factions OR sport/teams. Start with the real-world subject. Qyr sports broadcast framing after. Two sentences max.]
+LINE 8:  IMG_SPONSOR: [Alien infomercial: the specific sponsored product glowing on alien pedestal, Paper Faith currency symbols, blinking SPONSORED TRANSMISSION indicator]
+LINE 9:  IMG_FLUFF: [READ the FLUFF dialogue above. Name the exact creature, person, or human-interest subject. Start with the real-world subject. Qyr bemused framing after. Two sentences max.]
+LINE 10: IMG_OUTRO: [QIN broadcast sign-off: alien network logo, TRANSMISSION ENDED indicator, starfield through porthole window]
 
-Each line must start with its label (TITLE:, IMG_INTRO:, etc.) and contain one descriptive sentence."""
+Rules:
+- EVERY IMG_ story line MUST start with the specific real-world subject named in the dialogue
+- Qyr alien framing is SECONDARY — added after the real subject is established
+- FORBIDDEN first words: "alien", "Qyr", "holographic", "interstellar", "broadcast", "sci-fi"
+- NO art style or illustration style direction — handled separately
+- One label per line, starting with the label"""
 
-        raw = self._call_ollama(system, user, temperature=0.7, num_predict=800, num_ctx=4096)
+        raw = self._call_ollama(system, user, temperature=0.7, num_predict=2000, num_ctx=8192)
         logger.debug("Titles/images response:\n%s", raw)
 
         # Parse line-by-line
@@ -1310,13 +1396,15 @@ Each line must start with its label (TITLE:, IMG_INTRO:, etc.) and contain one d
         image_focuses: Dict[str, str] = {}
 
         label_to_scene = {
-            "IMG_INTRO":      "INTRO",
-            "IMG_GLOBAL":     "GLOBAL",
-            "IMG_US_NEWS":    "US_NEWS",
-            "IMG_US_POLITICS":"US_POLITICS",
-            "IMG_WAR_SPORTS": "WAR_SPORTS",
-            "IMG_FLUFF":      "FLUFF",
-            "IMG_OUTRO":      "OUTRO",
+            "IMG_INTRO":         "INTRO",
+            "IMG_GLOBAL":        "GLOBAL",
+            "IMG_US_NEWS":       "US_NEWS",
+            "IMG_LOCAL_OZARKS":  "LOCAL_OZARKS",
+            "IMG_US_POLITICS":   "US_POLITICS",
+            "IMG_WAR_SPORTS":    "WAR_SPORTS",
+            "IMG_SPONSOR":       "SPONSOR",
+            "IMG_FLUFF":         "FLUFF",
+            "IMG_OUTRO":         "OUTRO",
         }
 
         for line in raw.splitlines():
